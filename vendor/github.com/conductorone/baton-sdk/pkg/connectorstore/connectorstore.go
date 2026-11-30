@@ -12,12 +12,10 @@ import (
 type SyncType string
 
 const (
-	SyncTypeFull             SyncType = "full"
-	SyncTypePartial          SyncType = "partial"
-	SyncTypeResourcesOnly    SyncType = "resources_only"
-	SyncTypePartialUpserts   SyncType = "partial_upserts"   // Diff sync: additions and modifications
-	SyncTypePartialDeletions SyncType = "partial_deletions" // Diff sync: deletions
-	SyncTypeAny              SyncType = ""
+	SyncTypeFull          SyncType = "full"
+	SyncTypePartial       SyncType = "partial"
+	SyncTypeResourcesOnly SyncType = "resources_only"
+	SyncTypeAny           SyncType = ""
 )
 
 var AllSyncTypes = []SyncType{
@@ -25,8 +23,6 @@ var AllSyncTypes = []SyncType{
 	SyncTypeFull,
 	SyncTypePartial,
 	SyncTypeResourcesOnly,
-	SyncTypePartialUpserts,
-	SyncTypePartialDeletions,
 }
 
 // StoreMetadata describes the storage backing a Reader. Returned by
@@ -43,7 +39,6 @@ type StoreMetadata struct {
 	// c1zstore.Engine string values; using string here keeps
 	// connectorstore from depending on dotc1z (avoids an import
 	// cycle).
-	//   "sqlite" — original .c1z, v1 magic + zstd-compressed SQLite
 	//   "pebble" — v3 .c1z3, Pebble LSM in a v3 envelope
 	//   ""       — unknown or not backed by an on-disk c1z
 	Engine string
@@ -192,21 +187,29 @@ type EntitlementGrantDigestReader interface {
 	//
 	// For 0 <= level <= the native Level (GrantDigest.Level) this folds
 	// the stored leaves — one contiguous scan of the digest keyspace, no
-	// grant-index scan. For a finer level it falls back to scanning the
-	// grant index directly (O(grants)) — slower, but it never errors on a
-	// "too deep" level. The principal-hash carries a bounded number of
-	// bits, so a level beyond that resolution is served at the maximum
-	// (you may get fewer than 2^level distinct buckets). found is false
-	// when no digest exists.
+	// grant-index scan. For a finer level, up to the principal-hash's
+	// resolution, it falls back to scanning the grant index directly
+	// (O(grants)) — slower, but exact. A level outside that resolution
+	// (a negative level, or one past the implementation's bucket-hash
+	// width — any level <= the digest's native Level is always in range;
+	// the Pebble engine exports its full width as DigestBucketHashBits)
+	// errors rather than silently serving the maximum resolution:
+	// a caller that placed its own records by hash (e.g. the Pebble
+	// engine's PrincipalDigestBucket) must get the same bucket set the
+	// engine reports, not a quietly coarser one. found is false when no
+	// digest exists.
 	GetEntitlementGrantDigestNodes(ctx context.Context, entitlement *v2.Entitlement, level int) (nodes []GrantDigestNode, found bool, err error)
 
 	// ScanEntitlementGrantBucket yields every grant in one digest bucket
 	// of the entitlement (see GrantDigestBucket) as a v2.Grant, stopping
 	// early if yield returns false. Bucket Level 0 scans the whole
-	// entitlement; a Level finer than the bucket-hash resolution is
-	// clamped (matching GetEntitlementGrantDigestNodes). It reads the
-	// grant hash index, which exists only on files whose digest was
-	// built (they are derived together at seal): callers must check
+	// entitlement; a Level outside the bucket-hash resolution errors
+	// (matching GetEntitlementGrantDigestNodes) rather than clamping,
+	// and an Index outside [0, 2^Level) errors rather than wrapping —
+	// silently folding either coordinate would scan a bucket other than
+	// the one addressed. It reads the grant hash index,
+	// which exists only on files whose digest was built (they are
+	// derived together at seal): callers must check
 	// GetEntitlementGrantDigest first and treat found=false as "scan
 	// unavailable — read the grants directly", not as "no grants". It
 	// yields nothing when there is no active sync or no matching grants.
@@ -214,27 +217,14 @@ type EntitlementGrantDigestReader interface {
 }
 
 // DBSizeProvider is an optional capability for a store that can report its
-// current uncompressed working-set size (e.g. dotc1z.C1File stat'ing its
-// sqlite file). Consumed by the syncer's ProgressLog to include
-// decompressed_bytes and growth delta in the periodic "Expanding grants"
-// log during long-running grant expansions — the Expander itself is
-// recreated each RunSingleStep by the syncer, so this state cannot live
-// there.
+// current uncompressed working-set size (e.g. the Pebble engine summing
+// regular files in its database directory). Consumed by the syncer's
+// ProgressLog to include decompressed_bytes and growth delta in the periodic
+// "Expanding grants" log during long-running grant expansions — the Expander
+// itself is recreated each RunSingleStep by the syncer, so this state cannot
+// live there.
 type DBSizeProvider interface {
 	CurrentDBSizeBytes() (int64, error)
-}
-
-// ExpansionGrantLister is an optional capability for stores whose ListGrants
-// strips the GrantExpandable annotation into a side column on write (the SQLite
-// engine does; see dotc1z). ListGrantsWithExpansion is the paginated read that
-// re-attaches it, so a copy/sanitize that keeps ListGrants' resumable
-// page-cursor semantics (rather than switching to StreamGrants) still preserves
-// the grant-expansion topology end-to-end. Mirrors
-// StreamGrantsOptions.IncludeExpansion for the unary paginated read path.
-// Discovered by type assertion; readers that don't strip expansion (e.g. the
-// Pebble adapter, whose ListGrants already carries it) need not implement it.
-type ExpansionGrantLister interface {
-	ListGrantsWithExpansion(ctx context.Context, request *v2.GrantsServiceListGrantsRequest) (*v2.GrantsServiceListGrantsResponse, error)
 }
 
 // V3GrantReader serves grants as the rich c1.storage.v3.GrantRecord rather
@@ -277,7 +267,6 @@ type Writer interface {
 	StartNewSync(ctx context.Context, syncType SyncType, parentSyncID string) (string, error)
 	SetCurrentSync(ctx context.Context, syncID string) error
 	CurrentSyncStep(ctx context.Context) (string, error)
-	CheckpointSync(ctx context.Context, syncToken string) error
 	EndSync(ctx context.Context) error
 	PutAsset(ctx context.Context, assetRef *v2.AssetRef, contentType string, data []byte) error
 	Cleanup(ctx context.Context) error

@@ -299,15 +299,6 @@ func (x *Task) GetActionStatus() *Task_ActionStatusTask {
 	return nil
 }
 
-func (x *Task) GetCreateSyncDiff() *Task_CreateSyncDiffTask {
-	if x != nil {
-		if x, ok := x.xxx_hidden_TaskType.(*task_CreateSyncDiff); ok {
-			return x.CreateSyncDiff
-		}
-	}
-	return nil
-}
-
 func (x *Task) GetCompactSyncs() *Task_CompactSyncs {
 	if x != nil {
 		if x, ok := x.xxx_hidden_TaskType.(*task_CompactSyncs_); ok {
@@ -511,14 +502,6 @@ func (x *Task) SetActionStatus(v *Task_ActionStatusTask) {
 	x.xxx_hidden_TaskType = &task_ActionStatus{v}
 }
 
-func (x *Task) SetCreateSyncDiff(v *Task_CreateSyncDiffTask) {
-	if v == nil {
-		x.xxx_hidden_TaskType = nil
-		return
-	}
-	x.xxx_hidden_TaskType = &task_CreateSyncDiff{v}
-}
-
 func (x *Task) SetCompactSyncs(v *Task_CompactSyncs) {
 	if v == nil {
 		x.xxx_hidden_TaskType = nil
@@ -714,14 +697,6 @@ func (x *Task) HasActionStatus() bool {
 	return ok
 }
 
-func (x *Task) HasCreateSyncDiff() bool {
-	if x == nil {
-		return false
-	}
-	_, ok := x.xxx_hidden_TaskType.(*task_CreateSyncDiff)
-	return ok
-}
-
 func (x *Task) HasCompactSyncs() bool {
 	if x == nil {
 		return false
@@ -872,12 +847,6 @@ func (x *Task) ClearActionStatus() {
 	}
 }
 
-func (x *Task) ClearCreateSyncDiff() {
-	if _, ok := x.xxx_hidden_TaskType.(*task_CreateSyncDiff); ok {
-		x.xxx_hidden_TaskType = nil
-	}
-}
-
 func (x *Task) ClearCompactSyncs() {
 	if _, ok := x.xxx_hidden_TaskType.(*task_CompactSyncs_); ok {
 		x.xxx_hidden_TaskType = nil
@@ -922,7 +891,6 @@ const Task_ActionListSchemas_case case_Task_TaskType = 115
 const Task_ActionGetSchema_case case_Task_TaskType = 116
 const Task_ActionInvoke_case case_Task_TaskType = 117
 const Task_ActionStatus_case case_Task_TaskType = 118
-const Task_CreateSyncDiff_case case_Task_TaskType = 119
 const Task_CompactSyncs_case case_Task_TaskType = 120
 const Task_ListEventFeeds_case case_Task_TaskType = 121
 const Task_ListEvents_case case_Task_TaskType = 122
@@ -971,8 +939,6 @@ func (x *Task) WhichTaskType() case_Task_TaskType {
 		return Task_ActionInvoke_case
 	case *task_ActionStatus:
 		return Task_ActionStatus_case
-	case *task_CreateSyncDiff:
-		return Task_CreateSyncDiff_case
 	case *task_CompactSyncs_:
 		return Task_CompactSyncs_case
 	case *task_ListEventFeeds:
@@ -1011,7 +977,6 @@ type Task_builder struct {
 	ActionGetSchema   *Task_ActionGetSchemaTask
 	ActionInvoke      *Task_ActionInvokeTask
 	ActionStatus      *Task_ActionStatusTask
-	CreateSyncDiff    *Task_CreateSyncDiffTask
 	CompactSyncs      *Task_CompactSyncs
 	ListEventFeeds    *Task_ListEventFeedsTask
 	ListEvents        *Task_ListEventsTask
@@ -1082,9 +1047,6 @@ func (b0 Task_builder) Build() *Task {
 	}
 	if b.ActionStatus != nil {
 		x.xxx_hidden_TaskType = &task_ActionStatus{b.ActionStatus}
-	}
-	if b.CreateSyncDiff != nil {
-		x.xxx_hidden_TaskType = &task_CreateSyncDiff{b.CreateSyncDiff}
 	}
 	if b.CompactSyncs != nil {
 		x.xxx_hidden_TaskType = &task_CompactSyncs_{b.CompactSyncs}
@@ -1192,10 +1154,6 @@ type task_ActionStatus struct {
 	ActionStatus *Task_ActionStatusTask `protobuf:"bytes,118,opt,name=action_status,json=actionStatus,proto3,oneof"`
 }
 
-type task_CreateSyncDiff struct {
-	CreateSyncDiff *Task_CreateSyncDiffTask `protobuf:"bytes,119,opt,name=create_sync_diff,json=createSyncDiff,proto3,oneof"`
-}
-
 type task_CompactSyncs_ struct {
 	CompactSyncs *Task_CompactSyncs `protobuf:"bytes,120,opt,name=compact_syncs,json=compactSyncs,proto3,oneof"`
 }
@@ -1249,8 +1207,6 @@ func (*task_ActionGetSchema) isTask_TaskType() {}
 func (*task_ActionInvoke) isTask_TaskType() {}
 
 func (*task_ActionStatus) isTask_TaskType() {}
-
-func (*task_CreateSyncDiff) isTask_TaskType() {}
 
 func (*task_CompactSyncs_) isTask_TaskType() {}
 
@@ -3022,7 +2978,7 @@ type Task_SyncFullTask_builder struct {
 	SyncResourceTypeIds []string
 	// If true, skip syncing grants. Resources and entitlements will still be synced.
 	SkipGrants bool
-	// Storage engine to use for the sync. If empty, the default engine will be used (currently SQLite).
+	// Storage engine to use for the sync. If empty, the default engine (Pebble) is used.
 	StorageEngine string
 }
 
@@ -4284,6 +4240,9 @@ func (b0 Task_BulkGetTicketsTask_builder) Build() *Task_BulkGetTicketsTask {
 type Task_ListTicketSchemasTask struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Annotations *[]*anypb.Any          `protobuf:"bytes,1,rep,name=annotations,proto3"`
+	xxx_hidden_Paginate    bool                   `protobuf:"varint,2,opt,name=paginate,proto3"`
+	xxx_hidden_PageToken   string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3"`
+	xxx_hidden_PageSize    uint32                 `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -4322,14 +4281,65 @@ func (x *Task_ListTicketSchemasTask) GetAnnotations() []*anypb.Any {
 	return nil
 }
 
+func (x *Task_ListTicketSchemasTask) GetPaginate() bool {
+	if x != nil {
+		return x.xxx_hidden_Paginate
+	}
+	return false
+}
+
+func (x *Task_ListTicketSchemasTask) GetPageToken() string {
+	if x != nil {
+		return x.xxx_hidden_PageToken
+	}
+	return ""
+}
+
+func (x *Task_ListTicketSchemasTask) GetPageSize() uint32 {
+	if x != nil {
+		return x.xxx_hidden_PageSize
+	}
+	return 0
+}
+
 func (x *Task_ListTicketSchemasTask) SetAnnotations(v []*anypb.Any) {
 	x.xxx_hidden_Annotations = &v
+}
+
+func (x *Task_ListTicketSchemasTask) SetPaginate(v bool) {
+	x.xxx_hidden_Paginate = v
+}
+
+func (x *Task_ListTicketSchemasTask) SetPageToken(v string) {
+	x.xxx_hidden_PageToken = v
+}
+
+func (x *Task_ListTicketSchemasTask) SetPageSize(v uint32) {
+	x.xxx_hidden_PageSize = v
 }
 
 type Task_ListTicketSchemasTask_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Annotations []*anypb.Any
+	// When false, the handler unrolls up to 100 schemas into one response,
+	// drops the rest, and ignores page_token and page_size.
+	// When true, the handler returns one bounded batch per task:
+	//   - Every paged response sets TicketsServiceListTicketSchemasResponse.paged.
+	//     A response with paged unset came from an SDK that ignored paginate and may be truncated.
+	//     BuildInfo.sdk_version from Hello is an optional way to decide whether to request paging.
+	//   - A non-empty next_page_token means more may follow, even when the list is empty.
+	//     Paging is complete only when next_page_token is empty.
+	//   - If the connector's schemas change between calls, entries may be skipped or repeated.
+	//     Dedupe by schema ID and do not treat one paged listing as a snapshot.
+	Paginate bool
+	// Opaque next_page_token from the previous paged response. Empty requests the first batch.
+	// It wraps the connector's page token, so a connector page token over about 3 KB cannot be
+	// carried and fails the task without retry.
+	PageToken string
+	// Maximum schemas per paged batch: 0 selects 100, otherwise 1 to 1000.
+	// A batch is also bounded to about 2 MiB serialized.
+	PageSize uint32
 }
 
 func (b0 Task_ListTicketSchemasTask_builder) Build() *Task_ListTicketSchemasTask {
@@ -4337,6 +4347,9 @@ func (b0 Task_ListTicketSchemasTask_builder) Build() *Task_ListTicketSchemasTask
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Annotations = &b.Annotations
+	x.xxx_hidden_Paginate = b.Paginate
+	x.xxx_hidden_PageToken = b.PageToken
+	x.xxx_hidden_PageSize = b.PageSize
 	return m0
 }
 
@@ -4561,13 +4574,14 @@ func (b0 Task_ActionGetSchemaTask_builder) Build() *Task_ActionGetSchemaTask {
 }
 
 type Task_ActionInvokeTask struct {
-	state                     protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Name           string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_Args           *structpb.Struct       `protobuf:"bytes,2,opt,name=args,proto3"`
-	xxx_hidden_Annotations    *[]*anypb.Any          `protobuf:"bytes,3,rep,name=annotations,proto3"`
-	xxx_hidden_ResourceTypeId string                 `protobuf:"bytes,4,opt,name=resource_type_id,json=resourceTypeId,proto3"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                        protoimpl.MessageState  `protogen:"opaque.v1"`
+	xxx_hidden_Name              string                  `protobuf:"bytes,1,opt,name=name,proto3"`
+	xxx_hidden_Args              *structpb.Struct        `protobuf:"bytes,2,opt,name=args,proto3"`
+	xxx_hidden_Annotations       *[]*anypb.Any           `protobuf:"bytes,3,rep,name=annotations,proto3"`
+	xxx_hidden_ResourceTypeId    string                  `protobuf:"bytes,4,opt,name=resource_type_id,json=resourceTypeId,proto3"`
+	xxx_hidden_EncryptionConfigs *[]*v2.EncryptionConfig `protobuf:"bytes,5,rep,name=encryption_configs,json=encryptionConfigs,proto3"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *Task_ActionInvokeTask) Reset() {
@@ -4625,6 +4639,15 @@ func (x *Task_ActionInvokeTask) GetResourceTypeId() string {
 	return ""
 }
 
+func (x *Task_ActionInvokeTask) GetEncryptionConfigs() []*v2.EncryptionConfig {
+	if x != nil {
+		if x.xxx_hidden_EncryptionConfigs != nil {
+			return *x.xxx_hidden_EncryptionConfigs
+		}
+	}
+	return nil
+}
+
 func (x *Task_ActionInvokeTask) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -4639,6 +4662,10 @@ func (x *Task_ActionInvokeTask) SetAnnotations(v []*anypb.Any) {
 
 func (x *Task_ActionInvokeTask) SetResourceTypeId(v string) {
 	x.xxx_hidden_ResourceTypeId = v
+}
+
+func (x *Task_ActionInvokeTask) SetEncryptionConfigs(v []*v2.EncryptionConfig) {
+	x.xxx_hidden_EncryptionConfigs = &v
 }
 
 func (x *Task_ActionInvokeTask) HasArgs() bool {
@@ -4660,6 +4687,8 @@ type Task_ActionInvokeTask_builder struct {
 	Annotations []*anypb.Any
 	// Optional: if set, invokes a resource-scoped action
 	ResourceTypeId string
+	// Public keys the connector uses to encrypt secret return values.
+	EncryptionConfigs []*v2.EncryptionConfig
 }
 
 func (b0 Task_ActionInvokeTask_builder) Build() *Task_ActionInvokeTask {
@@ -4670,6 +4699,7 @@ func (b0 Task_ActionInvokeTask_builder) Build() *Task_ActionInvokeTask {
 	x.xxx_hidden_Args = b.Args
 	x.xxx_hidden_Annotations = &b.Annotations
 	x.xxx_hidden_ResourceTypeId = b.ResourceTypeId
+	x.xxx_hidden_EncryptionConfigs = &b.EncryptionConfigs
 	return m0
 }
 
@@ -4760,6 +4790,11 @@ func (b0 Task_ActionStatusTask_builder) Build() *Task_ActionStatusTask {
 	return m0
 }
 
+// Deprecated: diff-sync support was removed from the SDK. The message
+// is retained only to satisfy breaking-change detection; nothing
+// produces or consumes it.
+//
+// Deprecated: Marked as deprecated in c1/connectorapi/baton/v1/baton.proto.
 type Task_CreateSyncDiffTask struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_BaseSyncId  string                 `protobuf:"bytes,1,opt,name=base_sync_id,json=baseSyncId,proto3"`
@@ -4829,10 +4864,10 @@ func (x *Task_CreateSyncDiffTask) SetAnnotations(v []*anypb.Any) {
 	x.xxx_hidden_Annotations = &v
 }
 
+// Deprecated: Marked as deprecated in c1/connectorapi/baton/v1/baton.proto.
 type Task_CreateSyncDiffTask_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// Open to suggestions here
 	BaseSyncId  string
 	NewSyncId   string
 	Annotations []*anypb.Any
@@ -4999,6 +5034,7 @@ type BatonServiceHelloRequest_BuildInfo struct {
 	xxx_hidden_LangVersion    string                 `protobuf:"bytes,1,opt,name=lang_version,json=langVersion,proto3"`
 	xxx_hidden_Package        string                 `protobuf:"bytes,2,opt,name=package,proto3"`
 	xxx_hidden_PackageVersion string                 `protobuf:"bytes,3,opt,name=package_version,json=packageVersion,proto3"`
+	xxx_hidden_SdkVersion     string                 `protobuf:"bytes,4,opt,name=sdk_version,json=sdkVersion,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -5049,6 +5085,13 @@ func (x *BatonServiceHelloRequest_BuildInfo) GetPackageVersion() string {
 	return ""
 }
 
+func (x *BatonServiceHelloRequest_BuildInfo) GetSdkVersion() string {
+	if x != nil {
+		return x.xxx_hidden_SdkVersion
+	}
+	return ""
+}
+
 func (x *BatonServiceHelloRequest_BuildInfo) SetLangVersion(v string) {
 	x.xxx_hidden_LangVersion = v
 }
@@ -5061,12 +5104,17 @@ func (x *BatonServiceHelloRequest_BuildInfo) SetPackageVersion(v string) {
 	x.xxx_hidden_PackageVersion = v
 }
 
+func (x *BatonServiceHelloRequest_BuildInfo) SetSdkVersion(v string) {
+	x.xxx_hidden_SdkVersion = v
+}
+
 type BatonServiceHelloRequest_BuildInfo_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	LangVersion    string
 	Package        string
 	PackageVersion string
+	SdkVersion     string
 }
 
 func (b0 BatonServiceHelloRequest_BuildInfo_builder) Build() *BatonServiceHelloRequest_BuildInfo {
@@ -5076,6 +5124,7 @@ func (b0 BatonServiceHelloRequest_BuildInfo_builder) Build() *BatonServiceHelloR
 	x.xxx_hidden_LangVersion = b.LangVersion
 	x.xxx_hidden_Package = b.Package
 	x.xxx_hidden_PackageVersion = b.PackageVersion
+	x.xxx_hidden_SdkVersion = b.SdkVersion
 	return m0
 }
 
@@ -5646,7 +5695,7 @@ var File_c1_connectorapi_baton_v1_baton_proto protoreflect.FileDescriptor
 
 const file_c1_connectorapi_baton_v1_baton_proto_rawDesc = "" +
 	"\n" +
-	"$c1/connectorapi/baton/v1/baton.proto\x12\x18c1.connectorapi.baton.v1\x1a\x1fc1/connector/v2/connector.proto\x1a!c1/connector/v2/entitlement.proto\x1a\x1bc1/connector/v2/grant.proto\x1a\x1ec1/connector/v2/resource.proto\x1a\x1cc1/connector/v2/ticket.proto\x1a\x19google/protobuf/any.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/rpc/status.proto\x1a\x17validate/validate.proto\"\xd51\n" +
+	"$c1/connectorapi/baton/v1/baton.proto\x12\x18c1.connectorapi.baton.v1\x1a\x1fc1/connector/v2/connector.proto\x1a!c1/connector/v2/entitlement.proto\x1a\x1bc1/connector/v2/grant.proto\x1a\x1ec1/connector/v2/resource.proto\x1a\x1cc1/connector/v2/ticket.proto\x1a\x19google/protobuf/any.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/rpc/status.proto\x1a\x17validate/validate.proto\"\xd02\n" +
 	"\x04Task\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12=\n" +
 	"\x06status\x18\x02 \x01(\x0e2%.c1.connectorapi.baton.v1.Task.StatusR\x06status\x12=\n" +
@@ -5670,8 +5719,7 @@ const file_c1_connectorapi_baton_v1_baton_proto_rawDesc = "" +
 	"\x13action_list_schemas\x18s \x01(\v24.c1.connectorapi.baton.v1.Task.ActionListSchemasTaskH\x00R\x11actionListSchemas\x12`\n" +
 	"\x11action_get_schema\x18t \x01(\v22.c1.connectorapi.baton.v1.Task.ActionGetSchemaTaskH\x00R\x0factionGetSchema\x12V\n" +
 	"\raction_invoke\x18u \x01(\v2/.c1.connectorapi.baton.v1.Task.ActionInvokeTaskH\x00R\factionInvoke\x12V\n" +
-	"\raction_status\x18v \x01(\v2/.c1.connectorapi.baton.v1.Task.ActionStatusTaskH\x00R\factionStatus\x12]\n" +
-	"\x10create_sync_diff\x18w \x01(\v21.c1.connectorapi.baton.v1.Task.CreateSyncDiffTaskH\x00R\x0ecreateSyncDiff\x12R\n" +
+	"\raction_status\x18v \x01(\v2/.c1.connectorapi.baton.v1.Task.ActionStatusTaskH\x00R\factionStatus\x12R\n" +
 	"\rcompact_syncs\x18x \x01(\v2+.c1.connectorapi.baton.v1.Task.CompactSyncsH\x00R\fcompactSyncs\x12]\n" +
 	"\x10list_event_feeds\x18y \x01(\v21.c1.connectorapi.baton.v1.Task.ListEventFeedsTaskH\x00R\x0elistEventFeeds\x12P\n" +
 	"\vlist_events\x18z \x01(\v2-.c1.connectorapi.baton.v1.Task.ListEventsTaskH\x00R\n" +
@@ -5681,7 +5729,7 @@ const file_c1_connectorapi_baton_v1_baton_proto_rawDesc = "" +
 	"\bNoneTask\x126\n" +
 	"\vannotations\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1aC\n" +
 	"\tHelloTask\x126\n" +
-	"\vannotations\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1a\x9f\x03\n" +
+	"\vannotations\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1a\x97\x03\n" +
 	"\fSyncFullTask\x126\n" +
 	"\vannotations\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x12,\n" +
 	"\x12skip_expand_grants\x18\x02 \x01(\bR\x10skipExpandGrants\x12?\n" +
@@ -5689,8 +5737,8 @@ const file_c1_connectorapi_baton_v1_baton_proto_rawDesc = "" +
 	"\x17targeted_sync_resources\x18\x04 \x03(\v2\x19.c1.connector.v2.ResourceR\x15targetedSyncResources\x123\n" +
 	"\x16sync_resource_type_ids\x18\x05 \x03(\tR\x13syncResourceTypeIds\x12\x1f\n" +
 	"\vskip_grants\x18\x06 \x01(\bR\n" +
-	"skipGrants\x12?\n" +
-	"\x0estorage_engine\x18\a \x01(\tB\x18\xfaB\x15r\x13R\x06pebbleR\x06sqlite\xd0\x01\x01R\rstorageEngine\x1a~\n" +
+	"skipGrants\x127\n" +
+	"\x0estorage_engine\x18\a \x01(\tB\x10\xfaB\rr\vR\x06pebble\xd0\x01\x01R\rstorageEngine\x1a~\n" +
 	"\rEventFeedTask\x126\n" +
 	"\vannotations\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x125\n" +
 	"\bstart_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\astartAt\x1a\xe7\x01\n" +
@@ -5743,9 +5791,13 @@ const file_c1_connectorapi_baton_v1_baton_proto_rawDesc = "" +
 	"\x15BulkCreateTicketsTask\x12X\n" +
 	"\x0fticket_requests\x18\x01 \x03(\v2/.c1.connectorapi.baton.v1.Task.CreateTicketTaskR\x0eticketRequests\x1ak\n" +
 	"\x12BulkGetTicketsTask\x12U\n" +
-	"\x0fticket_requests\x18\x01 \x03(\v2,.c1.connectorapi.baton.v1.Task.GetTicketTaskR\x0eticketRequests\x1aO\n" +
+	"\x0fticket_requests\x18\x01 \x03(\v2,.c1.connectorapi.baton.v1.Task.GetTicketTaskR\x0eticketRequests\x1a\xc2\x01\n" +
 	"\x15ListTicketSchemasTask\x126\n" +
-	"\vannotations\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1ad\n" +
+	"\vannotations\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x12\x1a\n" +
+	"\bpaginate\x18\x02 \x01(\bR\bpaginate\x12*\n" +
+	"\n" +
+	"page_token\x18\x03 \x01(\tB\v\xfaB\br\x06(\x80 \xd0\x01\x01R\tpageToken\x12)\n" +
+	"\tpage_size\x18\x04 \x01(\rB\f\xfaB\t*\a\x18\xe8\a(\x01@\x01R\bpageSize\x1ad\n" +
 	"\rGetTicketTask\x12\x1b\n" +
 	"\tticket_id\x18\x01 \x01(\tR\bticketId\x126\n" +
 	"\vannotations\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1ay\n" +
@@ -5754,21 +5806,22 @@ const file_c1_connectorapi_baton_v1_baton_proto_rawDesc = "" +
 	"\x10resource_type_id\x18\x02 \x01(\tR\x0eresourceTypeId\x1aa\n" +
 	"\x13ActionGetSchemaTask\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x126\n" +
-	"\vannotations\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1a\xb5\x01\n" +
+	"\vannotations\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1a\x87\x02\n" +
 	"\x10ActionInvokeTask\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12+\n" +
 	"\x04args\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x04args\x126\n" +
 	"\vannotations\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x12(\n" +
-	"\x10resource_type_id\x18\x04 \x01(\tR\x0eresourceTypeId\x1an\n" +
+	"\x10resource_type_id\x18\x04 \x01(\tR\x0eresourceTypeId\x12P\n" +
+	"\x12encryption_configs\x18\x05 \x03(\v2!.c1.connector.v2.EncryptionConfigR\x11encryptionConfigs\x1an\n" +
 	"\x10ActionStatusTask\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x126\n" +
-	"\vannotations\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1a\x8e\x01\n" +
+	"\vannotations\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1a\x92\x01\n" +
 	"\x12CreateSyncDiffTask\x12 \n" +
 	"\fbase_sync_id\x18\x01 \x01(\tR\n" +
 	"baseSyncId\x12\x1e\n" +
 	"\vnew_sync_id\x18\x02 \x01(\tR\tnewSyncId\x126\n" +
-	"\vannotations\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1a\xf9\x01\n" +
+	"\vannotations\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\vannotations:\x02\x18\x01\x1a\xf9\x01\n" +
 	"\fCompactSyncs\x12h\n" +
 	"\x11compactable_syncs\x18\x01 \x03(\v2;.c1.connectorapi.baton.v1.Task.CompactSyncs.CompactableSyncR\x10compactableSyncs\x126\n" +
 	"\vannotations\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\vannotations\x1aG\n" +
@@ -5781,7 +5834,7 @@ const file_c1_connectorapi_baton_v1_baton_proto_rawDesc = "" +
 	"\x10STATUS_SCHEDULED\x10\x02\x12\x12\n" +
 	"\x0eSTATUS_RUNNING\x10\x03\x12\x13\n" +
 	"\x0fSTATUS_FINISHED\x10\x04B\v\n" +
-	"\ttask_type\"\xc9\a\n" +
+	"\ttask_typeJ\x04\bw\x10xR\x10create_sync_diff\"\xf4\a\n" +
 	"\x18BatonServiceHelloRequest\x12#\n" +
 	"\ahost_id\x18\x01 \x01(\tB\n" +
 	"\xfaB\ar\x05\x10\x01\x18\x80\x02R\x06hostId\x122\n" +
@@ -5790,11 +5843,13 @@ const file_c1_connectorapi_baton_v1_baton_proto_rawDesc = "" +
 	"build_info\x18\x03 \x01(\v2<.c1.connectorapi.baton.v1.BatonServiceHelloRequest.BuildInfoR\tbuildInfo\x12R\n" +
 	"\aos_info\x18\x04 \x01(\v29.c1.connectorapi.baton.v1.BatonServiceHelloRequest.OSInfoR\x06osInfo\x12[\n" +
 	"\x12connector_metadata\x18\x05 \x01(\v2\".c1.connector.v2.ConnectorMetadataB\b\xfaB\x05\x8a\x01\x02\x10\x01R\x11connectorMetadata\x12@\n" +
-	"\vannotations\x18\x06 \x03(\v2\x14.google.protobuf.AnyB\b\xfaB\x05\x92\x01\x02\x10\x10R\vannotations\x1a\x8f\x01\n" +
+	"\vannotations\x18\x06 \x03(\v2\x14.google.protobuf.AnyB\b\xfaB\x05\x92\x01\x02\x10\x10R\vannotations\x1a\xba\x01\n" +
 	"\tBuildInfo\x12+\n" +
 	"\flang_version\x18\x01 \x01(\tB\b\xfaB\x05r\x03\x18\x80\x02R\vlangVersion\x12\"\n" +
 	"\apackage\x18\x02 \x01(\tB\b\xfaB\x05r\x03\x18\x80\x02R\apackage\x121\n" +
-	"\x0fpackage_version\x18\x03 \x01(\tB\b\xfaB\x05r\x03\x18\x80\x02R\x0epackageVersion\x1a\xf1\x02\n" +
+	"\x0fpackage_version\x18\x03 \x01(\tB\b\xfaB\x05r\x03\x18\x80\x02R\x0epackageVersion\x12)\n" +
+	"\vsdk_version\x18\x04 \x01(\tB\b\xfaB\x05r\x03\x18\x80\x02R\n" +
+	"sdkVersion\x1a\xf1\x02\n" +
 	"\x06OSInfo\x12$\n" +
 	"\bhostname\x18\x01 \x01(\tB\b\xfaB\x05r\x03\x18\x80\x02R\bhostname\x12\x18\n" +
 	"\x02os\x18\x02 \x01(\tB\b\xfaB\x05r\x03\x18\x80\x02R\x02os\x12$\n" +
@@ -5975,75 +6030,75 @@ var file_c1_connectorapi_baton_v1_baton_proto_depIdxs = []int32{
 	35,  // 17: c1.connectorapi.baton.v1.Task.action_get_schema:type_name -> c1.connectorapi.baton.v1.Task.ActionGetSchemaTask
 	36,  // 18: c1.connectorapi.baton.v1.Task.action_invoke:type_name -> c1.connectorapi.baton.v1.Task.ActionInvokeTask
 	37,  // 19: c1.connectorapi.baton.v1.Task.action_status:type_name -> c1.connectorapi.baton.v1.Task.ActionStatusTask
-	38,  // 20: c1.connectorapi.baton.v1.Task.create_sync_diff:type_name -> c1.connectorapi.baton.v1.Task.CreateSyncDiffTask
-	39,  // 21: c1.connectorapi.baton.v1.Task.compact_syncs:type_name -> c1.connectorapi.baton.v1.Task.CompactSyncs
-	21,  // 22: c1.connectorapi.baton.v1.Task.list_event_feeds:type_name -> c1.connectorapi.baton.v1.Task.ListEventFeedsTask
-	20,  // 23: c1.connectorapi.baton.v1.Task.list_events:type_name -> c1.connectorapi.baton.v1.Task.ListEventsTask
-	28,  // 24: c1.connectorapi.baton.v1.Task.issue_credential:type_name -> c1.connectorapi.baton.v1.Task.IssueCredentialTask
-	41,  // 25: c1.connectorapi.baton.v1.BatonServiceHelloRequest.build_info:type_name -> c1.connectorapi.baton.v1.BatonServiceHelloRequest.BuildInfo
-	42,  // 26: c1.connectorapi.baton.v1.BatonServiceHelloRequest.os_info:type_name -> c1.connectorapi.baton.v1.BatonServiceHelloRequest.OSInfo
-	48,  // 27: c1.connectorapi.baton.v1.BatonServiceHelloRequest.connector_metadata:type_name -> c1.connector.v2.ConnectorMetadata
-	49,  // 28: c1.connectorapi.baton.v1.BatonServiceHelloRequest.annotations:type_name -> google.protobuf.Any
-	49,  // 29: c1.connectorapi.baton.v1.BatonServiceHelloResponse.annotations:type_name -> google.protobuf.Any
-	49,  // 30: c1.connectorapi.baton.v1.BatonServiceGetTasksRequest.annotations:type_name -> google.protobuf.Any
-	1,   // 31: c1.connectorapi.baton.v1.BatonServiceGetTasksResponse.tasks:type_name -> c1.connectorapi.baton.v1.Task
-	50,  // 32: c1.connectorapi.baton.v1.BatonServiceGetTasksResponse.next_poll:type_name -> google.protobuf.Duration
-	50,  // 33: c1.connectorapi.baton.v1.BatonServiceGetTasksResponse.next_heartbeat:type_name -> google.protobuf.Duration
-	49,  // 34: c1.connectorapi.baton.v1.BatonServiceGetTasksResponse.annotations:type_name -> google.protobuf.Any
-	1,   // 35: c1.connectorapi.baton.v1.BatonServiceGetTaskResponse.task:type_name -> c1.connectorapi.baton.v1.Task
-	50,  // 36: c1.connectorapi.baton.v1.BatonServiceGetTaskResponse.next_poll:type_name -> google.protobuf.Duration
-	50,  // 37: c1.connectorapi.baton.v1.BatonServiceGetTaskResponse.next_heartbeat:type_name -> google.protobuf.Duration
-	49,  // 38: c1.connectorapi.baton.v1.BatonServiceGetTaskResponse.annotations:type_name -> google.protobuf.Any
-	49,  // 39: c1.connectorapi.baton.v1.BatonServiceHeartbeatRequest.annotations:type_name -> google.protobuf.Any
-	50,  // 40: c1.connectorapi.baton.v1.BatonServiceHeartbeatResponse.next_heartbeat:type_name -> google.protobuf.Duration
-	49,  // 41: c1.connectorapi.baton.v1.BatonServiceHeartbeatResponse.annotations:type_name -> google.protobuf.Any
-	43,  // 42: c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.metadata:type_name -> c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.UploadMetadata
-	44,  // 43: c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.data:type_name -> c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.UploadData
-	45,  // 44: c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.eof:type_name -> c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.UploadEOF
-	49,  // 45: c1.connectorapi.baton.v1.BatonServiceUploadAssetResponse.annotations:type_name -> google.protobuf.Any
-	51,  // 46: c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.status:type_name -> google.rpc.Status
-	46,  // 47: c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.error:type_name -> c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.Error
-	47,  // 48: c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.success:type_name -> c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.Success
-	49,  // 49: c1.connectorapi.baton.v1.BatonServiceFinishTaskResponse.annotations:type_name -> google.protobuf.Any
-	49,  // 50: c1.connectorapi.baton.v1.Task.NoneTask.annotations:type_name -> google.protobuf.Any
-	49,  // 51: c1.connectorapi.baton.v1.Task.HelloTask.annotations:type_name -> google.protobuf.Any
-	49,  // 52: c1.connectorapi.baton.v1.Task.SyncFullTask.annotations:type_name -> google.protobuf.Any
-	52,  // 53: c1.connectorapi.baton.v1.Task.SyncFullTask.targeted_sync_resources:type_name -> c1.connector.v2.Resource
-	49,  // 54: c1.connectorapi.baton.v1.Task.EventFeedTask.annotations:type_name -> google.protobuf.Any
-	53,  // 55: c1.connectorapi.baton.v1.Task.EventFeedTask.start_at:type_name -> google.protobuf.Timestamp
-	49,  // 56: c1.connectorapi.baton.v1.Task.ListEventsTask.annotations:type_name -> google.protobuf.Any
-	53,  // 57: c1.connectorapi.baton.v1.Task.ListEventsTask.start_at:type_name -> google.protobuf.Timestamp
-	49,  // 58: c1.connectorapi.baton.v1.Task.ListEventFeedsTask.annotations:type_name -> google.protobuf.Any
-	54,  // 59: c1.connectorapi.baton.v1.Task.GrantTask.entitlement:type_name -> c1.connector.v2.Entitlement
-	52,  // 60: c1.connectorapi.baton.v1.Task.GrantTask.principal:type_name -> c1.connector.v2.Resource
-	49,  // 61: c1.connectorapi.baton.v1.Task.GrantTask.annotations:type_name -> google.protobuf.Any
-	50,  // 62: c1.connectorapi.baton.v1.Task.GrantTask.duration:type_name -> google.protobuf.Duration
-	55,  // 63: c1.connectorapi.baton.v1.Task.RevokeTask.grant:type_name -> c1.connector.v2.Grant
-	49,  // 64: c1.connectorapi.baton.v1.Task.RevokeTask.annotations:type_name -> google.protobuf.Any
-	56,  // 65: c1.connectorapi.baton.v1.Task.CreateAccountTask.account_info:type_name -> c1.connector.v2.AccountInfo
-	57,  // 66: c1.connectorapi.baton.v1.Task.CreateAccountTask.credential_options:type_name -> c1.connector.v2.CredentialOptions
-	58,  // 67: c1.connectorapi.baton.v1.Task.CreateAccountTask.encryption_configs:type_name -> c1.connector.v2.EncryptionConfig
-	52,  // 68: c1.connectorapi.baton.v1.Task.CreateResourceTask.resource:type_name -> c1.connector.v2.Resource
-	59,  // 69: c1.connectorapi.baton.v1.Task.DeleteResourceTask.resource_id:type_name -> c1.connector.v2.ResourceId
-	59,  // 70: c1.connectorapi.baton.v1.Task.DeleteResourceTask.parent_resource_id:type_name -> c1.connector.v2.ResourceId
-	59,  // 71: c1.connectorapi.baton.v1.Task.RotateCredentialsTask.resource_id:type_name -> c1.connector.v2.ResourceId
-	57,  // 72: c1.connectorapi.baton.v1.Task.RotateCredentialsTask.credential_options:type_name -> c1.connector.v2.CredentialOptions
-	58,  // 73: c1.connectorapi.baton.v1.Task.RotateCredentialsTask.encryption_configs:type_name -> c1.connector.v2.EncryptionConfig
-	59,  // 74: c1.connectorapi.baton.v1.Task.IssueCredentialTask.identity_id:type_name -> c1.connector.v2.ResourceId
-	60,  // 75: c1.connectorapi.baton.v1.Task.IssueCredentialTask.credential_options:type_name -> c1.connector.v2.CredentialIssueOptions
-	58,  // 76: c1.connectorapi.baton.v1.Task.IssueCredentialTask.encryption_configs:type_name -> c1.connector.v2.EncryptionConfig
-	53,  // 77: c1.connectorapi.baton.v1.Task.IssueCredentialTask.expires_at:type_name -> google.protobuf.Timestamp
-	61,  // 78: c1.connectorapi.baton.v1.Task.CreateTicketTask.ticket_request:type_name -> c1.connector.v2.TicketRequest
-	62,  // 79: c1.connectorapi.baton.v1.Task.CreateTicketTask.ticket_schema:type_name -> c1.connector.v2.TicketSchema
-	49,  // 80: c1.connectorapi.baton.v1.Task.CreateTicketTask.annotations:type_name -> google.protobuf.Any
-	29,  // 81: c1.connectorapi.baton.v1.Task.BulkCreateTicketsTask.ticket_requests:type_name -> c1.connectorapi.baton.v1.Task.CreateTicketTask
-	33,  // 82: c1.connectorapi.baton.v1.Task.BulkGetTicketsTask.ticket_requests:type_name -> c1.connectorapi.baton.v1.Task.GetTicketTask
-	49,  // 83: c1.connectorapi.baton.v1.Task.ListTicketSchemasTask.annotations:type_name -> google.protobuf.Any
-	49,  // 84: c1.connectorapi.baton.v1.Task.GetTicketTask.annotations:type_name -> google.protobuf.Any
-	49,  // 85: c1.connectorapi.baton.v1.Task.ActionListSchemasTask.annotations:type_name -> google.protobuf.Any
-	49,  // 86: c1.connectorapi.baton.v1.Task.ActionGetSchemaTask.annotations:type_name -> google.protobuf.Any
-	63,  // 87: c1.connectorapi.baton.v1.Task.ActionInvokeTask.args:type_name -> google.protobuf.Struct
-	49,  // 88: c1.connectorapi.baton.v1.Task.ActionInvokeTask.annotations:type_name -> google.protobuf.Any
+	39,  // 20: c1.connectorapi.baton.v1.Task.compact_syncs:type_name -> c1.connectorapi.baton.v1.Task.CompactSyncs
+	21,  // 21: c1.connectorapi.baton.v1.Task.list_event_feeds:type_name -> c1.connectorapi.baton.v1.Task.ListEventFeedsTask
+	20,  // 22: c1.connectorapi.baton.v1.Task.list_events:type_name -> c1.connectorapi.baton.v1.Task.ListEventsTask
+	28,  // 23: c1.connectorapi.baton.v1.Task.issue_credential:type_name -> c1.connectorapi.baton.v1.Task.IssueCredentialTask
+	41,  // 24: c1.connectorapi.baton.v1.BatonServiceHelloRequest.build_info:type_name -> c1.connectorapi.baton.v1.BatonServiceHelloRequest.BuildInfo
+	42,  // 25: c1.connectorapi.baton.v1.BatonServiceHelloRequest.os_info:type_name -> c1.connectorapi.baton.v1.BatonServiceHelloRequest.OSInfo
+	48,  // 26: c1.connectorapi.baton.v1.BatonServiceHelloRequest.connector_metadata:type_name -> c1.connector.v2.ConnectorMetadata
+	49,  // 27: c1.connectorapi.baton.v1.BatonServiceHelloRequest.annotations:type_name -> google.protobuf.Any
+	49,  // 28: c1.connectorapi.baton.v1.BatonServiceHelloResponse.annotations:type_name -> google.protobuf.Any
+	49,  // 29: c1.connectorapi.baton.v1.BatonServiceGetTasksRequest.annotations:type_name -> google.protobuf.Any
+	1,   // 30: c1.connectorapi.baton.v1.BatonServiceGetTasksResponse.tasks:type_name -> c1.connectorapi.baton.v1.Task
+	50,  // 31: c1.connectorapi.baton.v1.BatonServiceGetTasksResponse.next_poll:type_name -> google.protobuf.Duration
+	50,  // 32: c1.connectorapi.baton.v1.BatonServiceGetTasksResponse.next_heartbeat:type_name -> google.protobuf.Duration
+	49,  // 33: c1.connectorapi.baton.v1.BatonServiceGetTasksResponse.annotations:type_name -> google.protobuf.Any
+	1,   // 34: c1.connectorapi.baton.v1.BatonServiceGetTaskResponse.task:type_name -> c1.connectorapi.baton.v1.Task
+	50,  // 35: c1.connectorapi.baton.v1.BatonServiceGetTaskResponse.next_poll:type_name -> google.protobuf.Duration
+	50,  // 36: c1.connectorapi.baton.v1.BatonServiceGetTaskResponse.next_heartbeat:type_name -> google.protobuf.Duration
+	49,  // 37: c1.connectorapi.baton.v1.BatonServiceGetTaskResponse.annotations:type_name -> google.protobuf.Any
+	49,  // 38: c1.connectorapi.baton.v1.BatonServiceHeartbeatRequest.annotations:type_name -> google.protobuf.Any
+	50,  // 39: c1.connectorapi.baton.v1.BatonServiceHeartbeatResponse.next_heartbeat:type_name -> google.protobuf.Duration
+	49,  // 40: c1.connectorapi.baton.v1.BatonServiceHeartbeatResponse.annotations:type_name -> google.protobuf.Any
+	43,  // 41: c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.metadata:type_name -> c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.UploadMetadata
+	44,  // 42: c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.data:type_name -> c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.UploadData
+	45,  // 43: c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.eof:type_name -> c1.connectorapi.baton.v1.BatonServiceUploadAssetRequest.UploadEOF
+	49,  // 44: c1.connectorapi.baton.v1.BatonServiceUploadAssetResponse.annotations:type_name -> google.protobuf.Any
+	51,  // 45: c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.status:type_name -> google.rpc.Status
+	46,  // 46: c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.error:type_name -> c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.Error
+	47,  // 47: c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.success:type_name -> c1.connectorapi.baton.v1.BatonServiceFinishTaskRequest.Success
+	49,  // 48: c1.connectorapi.baton.v1.BatonServiceFinishTaskResponse.annotations:type_name -> google.protobuf.Any
+	49,  // 49: c1.connectorapi.baton.v1.Task.NoneTask.annotations:type_name -> google.protobuf.Any
+	49,  // 50: c1.connectorapi.baton.v1.Task.HelloTask.annotations:type_name -> google.protobuf.Any
+	49,  // 51: c1.connectorapi.baton.v1.Task.SyncFullTask.annotations:type_name -> google.protobuf.Any
+	52,  // 52: c1.connectorapi.baton.v1.Task.SyncFullTask.targeted_sync_resources:type_name -> c1.connector.v2.Resource
+	49,  // 53: c1.connectorapi.baton.v1.Task.EventFeedTask.annotations:type_name -> google.protobuf.Any
+	53,  // 54: c1.connectorapi.baton.v1.Task.EventFeedTask.start_at:type_name -> google.protobuf.Timestamp
+	49,  // 55: c1.connectorapi.baton.v1.Task.ListEventsTask.annotations:type_name -> google.protobuf.Any
+	53,  // 56: c1.connectorapi.baton.v1.Task.ListEventsTask.start_at:type_name -> google.protobuf.Timestamp
+	49,  // 57: c1.connectorapi.baton.v1.Task.ListEventFeedsTask.annotations:type_name -> google.protobuf.Any
+	54,  // 58: c1.connectorapi.baton.v1.Task.GrantTask.entitlement:type_name -> c1.connector.v2.Entitlement
+	52,  // 59: c1.connectorapi.baton.v1.Task.GrantTask.principal:type_name -> c1.connector.v2.Resource
+	49,  // 60: c1.connectorapi.baton.v1.Task.GrantTask.annotations:type_name -> google.protobuf.Any
+	50,  // 61: c1.connectorapi.baton.v1.Task.GrantTask.duration:type_name -> google.protobuf.Duration
+	55,  // 62: c1.connectorapi.baton.v1.Task.RevokeTask.grant:type_name -> c1.connector.v2.Grant
+	49,  // 63: c1.connectorapi.baton.v1.Task.RevokeTask.annotations:type_name -> google.protobuf.Any
+	56,  // 64: c1.connectorapi.baton.v1.Task.CreateAccountTask.account_info:type_name -> c1.connector.v2.AccountInfo
+	57,  // 65: c1.connectorapi.baton.v1.Task.CreateAccountTask.credential_options:type_name -> c1.connector.v2.CredentialOptions
+	58,  // 66: c1.connectorapi.baton.v1.Task.CreateAccountTask.encryption_configs:type_name -> c1.connector.v2.EncryptionConfig
+	52,  // 67: c1.connectorapi.baton.v1.Task.CreateResourceTask.resource:type_name -> c1.connector.v2.Resource
+	59,  // 68: c1.connectorapi.baton.v1.Task.DeleteResourceTask.resource_id:type_name -> c1.connector.v2.ResourceId
+	59,  // 69: c1.connectorapi.baton.v1.Task.DeleteResourceTask.parent_resource_id:type_name -> c1.connector.v2.ResourceId
+	59,  // 70: c1.connectorapi.baton.v1.Task.RotateCredentialsTask.resource_id:type_name -> c1.connector.v2.ResourceId
+	57,  // 71: c1.connectorapi.baton.v1.Task.RotateCredentialsTask.credential_options:type_name -> c1.connector.v2.CredentialOptions
+	58,  // 72: c1.connectorapi.baton.v1.Task.RotateCredentialsTask.encryption_configs:type_name -> c1.connector.v2.EncryptionConfig
+	59,  // 73: c1.connectorapi.baton.v1.Task.IssueCredentialTask.identity_id:type_name -> c1.connector.v2.ResourceId
+	60,  // 74: c1.connectorapi.baton.v1.Task.IssueCredentialTask.credential_options:type_name -> c1.connector.v2.CredentialIssueOptions
+	58,  // 75: c1.connectorapi.baton.v1.Task.IssueCredentialTask.encryption_configs:type_name -> c1.connector.v2.EncryptionConfig
+	53,  // 76: c1.connectorapi.baton.v1.Task.IssueCredentialTask.expires_at:type_name -> google.protobuf.Timestamp
+	61,  // 77: c1.connectorapi.baton.v1.Task.CreateTicketTask.ticket_request:type_name -> c1.connector.v2.TicketRequest
+	62,  // 78: c1.connectorapi.baton.v1.Task.CreateTicketTask.ticket_schema:type_name -> c1.connector.v2.TicketSchema
+	49,  // 79: c1.connectorapi.baton.v1.Task.CreateTicketTask.annotations:type_name -> google.protobuf.Any
+	29,  // 80: c1.connectorapi.baton.v1.Task.BulkCreateTicketsTask.ticket_requests:type_name -> c1.connectorapi.baton.v1.Task.CreateTicketTask
+	33,  // 81: c1.connectorapi.baton.v1.Task.BulkGetTicketsTask.ticket_requests:type_name -> c1.connectorapi.baton.v1.Task.GetTicketTask
+	49,  // 82: c1.connectorapi.baton.v1.Task.ListTicketSchemasTask.annotations:type_name -> google.protobuf.Any
+	49,  // 83: c1.connectorapi.baton.v1.Task.GetTicketTask.annotations:type_name -> google.protobuf.Any
+	49,  // 84: c1.connectorapi.baton.v1.Task.ActionListSchemasTask.annotations:type_name -> google.protobuf.Any
+	49,  // 85: c1.connectorapi.baton.v1.Task.ActionGetSchemaTask.annotations:type_name -> google.protobuf.Any
+	63,  // 86: c1.connectorapi.baton.v1.Task.ActionInvokeTask.args:type_name -> google.protobuf.Struct
+	49,  // 87: c1.connectorapi.baton.v1.Task.ActionInvokeTask.annotations:type_name -> google.protobuf.Any
+	58,  // 88: c1.connectorapi.baton.v1.Task.ActionInvokeTask.encryption_configs:type_name -> c1.connector.v2.EncryptionConfig
 	49,  // 89: c1.connectorapi.baton.v1.Task.ActionStatusTask.annotations:type_name -> google.protobuf.Any
 	49,  // 90: c1.connectorapi.baton.v1.Task.CreateSyncDiffTask.annotations:type_name -> google.protobuf.Any
 	40,  // 91: c1.connectorapi.baton.v1.Task.CompactSyncs.compactable_syncs:type_name -> c1.connectorapi.baton.v1.Task.CompactSyncs.CompactableSync
@@ -6100,7 +6155,6 @@ func file_c1_connectorapi_baton_v1_baton_proto_init() {
 		(*task_ActionGetSchema)(nil),
 		(*task_ActionInvoke)(nil),
 		(*task_ActionStatus)(nil),
-		(*task_CreateSyncDiff)(nil),
 		(*task_CompactSyncs_)(nil),
 		(*task_ListEventFeeds)(nil),
 		(*task_ListEvents)(nil),

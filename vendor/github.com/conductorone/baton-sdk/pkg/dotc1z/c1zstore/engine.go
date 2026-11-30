@@ -13,12 +13,8 @@ import (
 type Engine string
 
 const (
-	// EngineSQLite is the default engine: the v1 .c1z format backed by
-	// a zstd-compressed SQLite database. Connectors use this; backend
-	// infra can opt out.
-	EngineSQLite Engine = "sqlite"
-
-	// EnginePebble is the v3 engine: a Pebble LSM wrapped in the v3
+	// EnginePebble is the v3 engine and the NewStore default when
+	// callers do not specify one: a Pebble LSM wrapped in the v3
 	// envelope. This is the in-process identity AND the value callers
 	// select with (the --storage-engine flag and the gRPC sync-task
 	// field both pass "pebble"); it must stay "pebble" for those
@@ -51,8 +47,7 @@ const (
 	PebbleManifestEngineV2 = "pebble2"
 )
 
-// PayloadEncoding selects the v3 envelope payload framing. Only the
-// Pebble engine consults this; SQLite engines ignore it. Every value
+// PayloadEncoding selects the v3 envelope payload framing. Every value
 // is DERIVED from the matching c1.c1z.v3.PayloadEncoding proto enum
 // value, so the Go constants cannot drift from the wire format.
 type PayloadEncoding int

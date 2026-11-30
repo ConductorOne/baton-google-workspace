@@ -16,6 +16,7 @@ import (
 
 	v3 "github.com/conductorone/baton-sdk/pb/c1/storage/v3"
 	"github.com/conductorone/baton-sdk/pkg/dotc1z/engine/pebble/codec"
+	"github.com/conductorone/baton-sdk/pkg/dotc1z/engine/pebble/internal/rawdb"
 	batonGrant "github.com/conductorone/baton-sdk/pkg/types/grant"
 )
 
@@ -26,11 +27,11 @@ import (
 // follow the same shape (read the previous primary if any → delete
 // its index entries → write the new primary → write the new index
 // entries → commit).
-func (e *Engine) PutGrantRecord(ctx context.Context, r *v3.GrantRecord) error {
-	if r == nil {
+func (r *Records) PutGrantRecord(ctx context.Context, rec *v3.GrantRecord) error {
+	if rec == nil {
 		return errors.New("PutGrantRecord: nil record")
 	}
-	return e.PutGrantRecords(ctx, r)
+	return r.PutGrantRecords(ctx, rec)
 }
 
 // PutGrantRecords writes N grants through a single RecordBatch —
@@ -45,8 +46,8 @@ func (e *Engine) PutGrantRecord(ctx context.Context, r *v3.GrantRecord) error {
 // the latest occurrence of each external_id and process only those —
 // earlier duplicates are dropped before any batch byte is written.
 // db.Get doesn't see in-batch writes either way, so this dedup pass is
-// the load-bearing safety net that neither the old read-before-write
-// path nor a pure skip-Get path provides.
+// required: neither the old read-before-write path nor a pure skip-Get
+// path drops earlier duplicates in the same batch.
 //
 // Read-before-write overwrite probe. On a NON-fresh sync the engine
 // must Get the prior primary key so StageGrantPutInline can stage the
@@ -66,95 +67,21 @@ func (e *Engine) PutGrantRecord(ctx context.Context, r *v3.GrantRecord) error {
 // flushable-batch promotion; the choke-point migration collapsed
 // them, trading that micro-optimization for atomicity and
 // can't-forget index derivation.)
-//
-// Fresh-sync still uses pebble.NoSync — EndFreshSync does one
-// Flush+fsync at sync end to harden the data.
-func (e *Engine) PutGrantRecords(ctx context.Context, records ...*v3.GrantRecord) error {
+func (r *Records) PutGrantRecords(ctx context.Context, records ...*v3.GrantRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	return e.withWrite(func() error {
-		if err := e.requireCurrentSync(); err != nil {
+	return r.e.withWrite(func() error {
+		if err := r.e.requireCurrentSync(); err != nil {
 			return err
 		}
-		batch := e.db.NewRecordBatch()
+		batch := r.e.db.NewRecordBatch()
 		defer batch.Close()
 
-		fresh := e.IsFreshSync()
-		// skipGet fires exactly once per fresh sync — only the first
-		// PutGrantRecords call sees the keyspace empty by construction.
-		// Subsequent calls in the same fresh sync still need
-		// read-before-write to clean up index entries that the prior
-		// in-sync calls already committed (e.g. paginated sources
-		// emitting an external_id on two pages).
-		skipGet := e.takeFreshGrantsEmpty()
-
-		// Dedup pre-pass: keep only the LAST occurrence of each
-		// structured grant identity. The map value is the records[]
-		// index — when we re-iterate, we process record i only if
-		// dedup[ext] == i.
-		type dedupKey struct {
-			id grantIdentity
+		if _, err := r.stageGrantRecords(batch, records); err != nil {
+			return err
 		}
-		var dedup map[dedupKey]int
-		if len(records) > 1 {
-			dedup = make(map[dedupKey]int, len(records))
-			for i, r := range records {
-				if r == nil {
-					continue
-				}
-				id, err := grantIdentityFromRecord(r)
-				if err != nil {
-					return err
-				}
-				dedup[dedupKey{id}] = i
-			}
-		}
-
-		for i, r := range records {
-			if r == nil {
-				continue
-			}
-			id, err := grantIdentityFromRecord(r)
-			if err != nil {
-				return err
-			}
-			if dedup != nil {
-				if dedup[dedupKey{id}] != i {
-					continue
-				}
-			}
-			key := encodeGrantIdentityKey(id)
-			val, err := marshalRecord(r)
-			if err != nil {
-				return err
-			}
-			hadOld := false
-			if !skipGet {
-				_, closer, getErr := e.db.Get(key)
-				switch {
-				case getErr == nil:
-					hadOld = true
-					closer.Close()
-				case errors.Is(getErr, pebble.ErrNotFound):
-					// no prior record — write unconditionally
-				default:
-					return fmt.Errorf("PutGrantRecords: get old: %w", getErr)
-				}
-			}
-			// One typed op stages the row and everything it owes:
-			// prior-row index cleanup, by_principal, needs_expansion,
-			// digest invalidation. Index keys derive from the primary
-			// key (identity-encoded), so the prior VALUE is not needed
-			// for cleanup — the Get above reduces to an existence probe.
-			if err := batch.StageGrantPutInline(key, val, hadOld, r.GetNeedsExpansion()); err != nil {
-				return err
-			}
-		}
-		opts := writeOpts(e.opts.durability)
-		if fresh {
-			opts = pebble.NoSync
-		}
+		opts := recordWriteOpts
 		// One atomic commit: primary rows and their index/invalidation
 		// obligations ride the same batch, so a primary commit landing
 		// without its index entries is unexpressible.
@@ -162,42 +89,115 @@ func (e *Engine) PutGrantRecords(ctx context.Context, records ...*v3.GrantRecord
 	})
 }
 
+// Caller holds the write barrier and commits the batch.
+func (r *Records) stageGrantRecords(batch *rawdb.RecordBatch, records []*v3.GrantRecord) (uint64, error) {
+	if len(records) == 0 {
+		return 0, nil
+	}
+	// skipGet fires exactly once per fresh sync — only the first
+	// grant-staging call sees the keyspace empty by construction.
+	// Subsequent calls in the same fresh sync still need
+	// read-before-write to clean up index entries that the prior
+	// in-sync calls already committed (e.g. paginated sources
+	// emitting an external_id on two pages).
+	skipGet := r.e.takeFreshGrantsEmpty()
+
+	// Dedup pre-pass: keep only the LAST occurrence of each
+	// structured grant identity. The map value is the records[]
+	// index — when we re-iterate, we process record i only if
+	// dedup[ext] == i.
+	type dedupKey struct {
+		id grantIdentity
+	}
+	var dedup map[dedupKey]int
+	if len(records) > 1 {
+		dedup = make(map[dedupKey]int, len(records))
+		for i, rec := range records {
+			if rec == nil {
+				continue
+			}
+			id, err := grantIdentityFromRecord(rec)
+			if err != nil {
+				return 0, err
+			}
+			dedup[dedupKey{id}] = i
+		}
+	}
+
+	var staged uint64
+	for i, rec := range records {
+		if rec == nil {
+			continue
+		}
+		id, err := grantIdentityFromRecord(rec)
+		if err != nil {
+			return 0, err
+		}
+		if dedup != nil {
+			if dedup[dedupKey{id}] != i {
+				continue
+			}
+		}
+		staged++
+		key := encodeGrantIdentityKey(id)
+		val, err := marshalRecord(rec)
+		if err != nil {
+			return 0, err
+		}
+		// One typed op stages the row and everything it owes:
+		// prior-row index cleanup, by_principal, needs_expansion,
+		// digest invalidation. Index keys derive from the primary
+		// key (identity-encoded); the prior value is retained only
+		// long enough to clean a changed source-scope index entry.
+		if skipGet {
+			if err := batch.StageGrantPutInline(key, val, nil, rec.GetNeedsExpansion()); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		oldVal, closer, getErr := r.e.db.Get(key)
+		switch {
+		case getErr == nil:
+			err = batch.StageGrantPutInline(key, val, oldVal, rec.GetNeedsExpansion())
+			closer.Close()
+		case errors.Is(getErr, pebble.ErrNotFound):
+			err = batch.StageGrantPutInline(key, val, nil, rec.GetNeedsExpansion())
+		default:
+			return 0, fmt.Errorf("PutGrantRecords: get old: %w", getErr)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return staged, nil
+}
+
 // PutExpandedGrantRecords is the grant-expander write path — the
 // engine side of GrantStore.StoreExpandedGrants, and its only caller.
 //
-// Two properties distinguish it from PutGrantRecords:
-//
-//   - Single read-before-write. The expander must preserve each
-//     grant's existing Expansion / NeedsExpansion / DiscoveredAt
-//     side-state, which requires reading the prior primary value. That
-//     same read also yields the bytes needed to delete the prior
-//     value's stale index entries. The old path did BOTH a
-//     GetGrantRecord in the adapter (to preserve side-state) AND a
-//     db.Get here (to clean indexes) — two point lookups per grant.
-//     This path issues one and uses it for both.
-//
-//   - NoSync commit. Expanded grants are fully regenerable from the
-//     sync (the expander recomputes them from the entitlement graph),
-//     so a per-batch fsync buys nothing. Writes commit with
-//     pebble.NoSync and are hardened by the single Flush at sync end
-//     (EndFreshSync) or Close — the same bargain the
-//     fresh-sync fast path strikes, extended to resumed syncs where
-//     IsFreshSync() is false.
+// What distinguishes it from PutGrantRecords is a single
+// read-before-write. The expander must preserve each grant's existing
+// Expansion / NeedsExpansion / DiscoveredAt side-state, which requires
+// reading the prior primary value. That same read also yields the bytes
+// needed to delete the prior value's stale index entries. The old path
+// did BOTH a GetGrantRecord in the adapter (to preserve side-state) AND
+// a db.Get here (to clean indexes) — two point lookups per grant. This
+// path issues one and uses it for both.
 //
 // records arrive as freshly translated v3 GrantRecords with NO
 // preservation or discovered_at stamping applied; this method performs
 // the merge so the read it already issues does double duty.
-func (e *Engine) PutExpandedGrantRecords(ctx context.Context, records []*v3.GrantRecord) error {
+func (r *Records) PutExpandedGrantRecords(ctx context.Context, records []*v3.GrantRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	e.expandedWriteCalls.Add(1)
-	e.expandedWriteRows.Add(int64(len(records)))
-	return e.withWrite(func() error {
-		if err := e.requireCurrentSync(); err != nil {
+	r.e.expandedWriteCalls.Add(1)
+	r.e.expandedWriteRows.Add(int64(len(records)))
+	return r.e.withWrite(func() error {
+		if err := r.e.requireCurrentSync(); err != nil {
 			return err
 		}
-		batch := e.db.NewRecordBatch()
+		batch := r.e.db.NewRecordBatch()
 		defer batch.Close()
 
 		now := timestamppb.Now()
@@ -211,11 +211,11 @@ func (e *Engine) PutExpandedGrantRecords(ctx context.Context, records []*v3.Gran
 		var dedup map[grantIdentity]int
 		if len(records) > 1 {
 			dedup = make(map[grantIdentity]int, len(records))
-			for i, r := range records {
-				if r == nil {
+			for i, rec := range records {
+				if rec == nil {
 					continue
 				}
-				id, err := grantIdentityFromRecord(r)
+				id, err := grantIdentityFromRecord(rec)
 				if err != nil {
 					return err
 				}
@@ -232,70 +232,74 @@ func (e *Engine) PutExpandedGrantRecords(ctx context.Context, records []*v3.Gran
 		// from the primary key.)
 		var keyScratch, valScratch []byte
 		var prior v3.GrantRecord
-		for i, r := range records {
-			if r == nil {
+		for i, rec := range records {
+			if rec == nil {
 				continue
 			}
-			id, err := grantIdentityFromRecord(r)
+			id, err := grantIdentityFromRecord(rec)
 			if err != nil {
 				return err
 			}
 			if dedup != nil && dedup[id] != i {
 				continue
 			}
-			ext := r.GetExternalId()
-			keyScratch = appendGrantIdentityKey(keyScratch[:0], id)
+			if err := func() error {
+				ext := rec.GetExternalId()
+				keyScratch = appendGrantIdentityKey(keyScratch[:0], id)
 
-			hadOld := false
-			oldVal, closer, getErr := e.db.Get(keyScratch)
-			switch {
-			case getErr == nil:
-				// Preserve the prior record's expansion side-state +
-				// discovered_at (StoreExpandedGrants contract). The prior
-				// value's index cleanup is the typed op's obligation.
-				hadOld = true
-				prior.Reset()
-				if err := unmarshalRecord(oldVal, &prior); err != nil {
-					closer.Close()
-					return fmt.Errorf("PutExpandedGrantRecords: unmarshal prior %q: %w", ext, err)
+				oldVal, closer, getErr := r.e.db.Get(keyScratch)
+				switch {
+				case getErr == nil:
+					defer closer.Close()
+					// Preserve the prior record's expansion side-state +
+					// discovered_at (StoreExpandedGrants contract). The prior
+					// value's index cleanup is the typed op's obligation.
+					prior.Reset()
+					if err := unmarshalRecord(oldVal, &prior); err != nil {
+						return fmt.Errorf("PutExpandedGrantRecords: unmarshal prior %q: %w", ext, err)
+					}
+					rec.SetExpansion(prior.GetExpansion())
+					rec.SetNeedsExpansion(prior.GetNeedsExpansion())
+					rec.SetDiscoveredAt(prior.GetDiscoveredAt())
+					rec.SetSourceScopeKey(prior.GetSourceScopeKey())
+				case errors.Is(getErr, pebble.ErrNotFound):
+					// No prior record: discovered_at is stamped below unless the
+					// translation already carried one.
+				default:
+					return fmt.Errorf("PutExpandedGrantRecords: get old %q: %w", ext, getErr)
 				}
-				r.SetExpansion(prior.GetExpansion())
-				r.SetNeedsExpansion(prior.GetNeedsExpansion())
-				r.SetDiscoveredAt(prior.GetDiscoveredAt())
-				closer.Close()
-			case errors.Is(getErr, pebble.ErrNotFound):
-				// No prior record: discovered_at is stamped below unless the
-				// translation already carried one.
-			default:
-				return fmt.Errorf("PutExpandedGrantRecords: get old %q: %w", ext, getErr)
-			}
-			if r.GetDiscoveredAt() == nil {
-				r.SetDiscoveredAt(now)
-			}
+				if rec.GetDiscoveredAt() == nil {
+					rec.SetDiscoveredAt(now)
+				}
 
-			val, err := marshalRecordAppend(valScratch[:0], r)
-			if err != nil {
-				return err
-			}
-			valScratch = val
-			// Deferred regime: arms the rebuild marker, cleans the prior
-			// needs_expansion entry (by_principal is excised+rebuilt at
-			// seal), stages row + conditional needs_expansion + digest
-			// invalidation.
-			if err := batch.StageGrantPutDeferred(keyScratch, val, hadOld, r.GetNeedsExpansion()); err != nil {
+				val, err := marshalRecordAppend(valScratch[:0], rec)
+				if err != nil {
+					return err
+				}
+				valScratch = val
+				// Deferred regime: arms the rebuild marker, cleans the prior
+				// needs_expansion entry (by_principal is excised+rebuilt at
+				// seal), stages row + conditional needs_expansion + digest
+				// invalidation.
+				var priorVal []byte
+				if getErr == nil {
+					priorVal = oldVal
+				}
+				return batch.StageGrantPutDeferred(keyScratch, val, priorVal, rec.GetNeedsExpansion())
+			}(); err != nil {
 				return err
 			}
 		}
 
-		if e.test.recordCommitHook != nil {
-			if err := e.test.recordCommitHook(); err != nil {
+		if r.e.test.recordCommitHook != nil {
+			if err := r.e.test.recordCommitHook(); err != nil {
 				return err
 			}
 		}
 		// One atomic commit: rows and their obligations ride the same
 		// batch, so a primary commit landing without its index entries
 		// is unexpressible.
-		return batch.Commit(pebble.NoSync)
+		return batch.Commit(recordWriteOpts)
 	})
 }
 
@@ -304,53 +308,53 @@ func (e *Engine) PutExpandedGrantRecords(ctx context.Context, records []*v3.Gran
 // read-before-write Get in PutExpandedGrantRecords because there is no prior
 // value whose Expansion/NeedsExpansion/DiscoveredAt or index entries must be
 // preserved/cleaned.
-func (e *Engine) PutSynthesizedGrantRecords(ctx context.Context, records []*v3.GrantRecord) error {
+func (r *Records) PutSynthesizedGrantRecords(ctx context.Context, records []*v3.GrantRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	e.synthesizedWriteCalls.Add(1)
-	e.synthesizedWriteRows.Add(int64(len(records)))
-	return e.withWrite(func() error {
-		if err := e.requireCurrentSync(); err != nil {
+	r.e.synthesizedWriteCalls.Add(1)
+	r.e.synthesizedWriteRows.Add(int64(len(records)))
+	return r.e.withWrite(func() error {
+		if err := r.e.requireCurrentSync(); err != nil {
 			return err
 		}
-		batch := e.db.NewRecordBatch()
+		batch := r.e.db.NewRecordBatch()
 		defer batch.Close()
 
 		now := timestamppb.Now()
 		var keyScratch, valScratch []byte
-		for _, r := range records {
-			if r == nil {
+		for _, rec := range records {
+			if rec == nil {
 				continue
 			}
-			id, err := grantIdentityFromRecord(r)
+			id, err := grantIdentityFromRecord(rec)
 			if err != nil {
 				return err
 			}
 			keyScratch = appendGrantIdentityKey(keyScratch[:0], id)
-			if r.GetDiscoveredAt() == nil {
-				r.SetDiscoveredAt(now)
+			if rec.GetDiscoveredAt() == nil {
+				rec.SetDiscoveredAt(now)
 			}
-			val, err := marshalRecordAppend(valScratch[:0], r)
+			val, err := marshalRecordAppend(valScratch[:0], rec)
 			if err != nil {
 				return err
 			}
 			valScratch = val
 			// Deferred regime; the caller guarantees brand-new identities,
 			// so there is no prior row to clean (hadOldVal=false).
-			if err := batch.StageGrantPutDeferred(keyScratch, val, false, r.GetNeedsExpansion()); err != nil {
+			if err := batch.StageGrantPutDeferred(keyScratch, val, nil, rec.GetNeedsExpansion()); err != nil {
 				return err
 			}
 		}
-		if e.test.recordCommitHook != nil {
-			if err := e.test.recordCommitHook(); err != nil {
+		if r.e.test.recordCommitHook != nil {
+			if err := r.e.test.recordCommitHook(); err != nil {
 				return err
 			}
 		}
 		// One atomic commit: rows and their obligations ride the same
 		// batch, so a primary commit landing without its index entries
 		// is unexpressible.
-		return batch.Commit(pebble.NoSync)
+		return batch.Commit(recordWriteOpts)
 	})
 }
 
@@ -366,21 +370,21 @@ type synthesizedGrantRecord struct {
 // layer-scoped layer session (see BeginSynthesizedGrantLayer); the layer path
 // is preferred because it publishes sorted SSTs instead of out-of-order batch
 // commits.
-func (e *Engine) PutSynthesizedGrantContributions(ctx context.Context, records []synthesizedGrantRecord) error {
+func (r *Records) PutSynthesizedGrantContributions(ctx context.Context, records []synthesizedGrantRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	e.synthesizedWriteCalls.Add(1)
-	e.synthesizedWriteRows.Add(int64(len(records)))
-	return e.putSynthesizedGrantContributionsBatch(ctx, records)
+	r.e.synthesizedWriteCalls.Add(1)
+	r.e.synthesizedWriteRows.Add(int64(len(records)))
+	return r.putSynthesizedGrantContributionsBatch(ctx, records)
 }
 
 // synthLayerSegmentRows is the default row count at which an open layer
 // session cuts its current segment and hands it to the background worker for
-// merge + SST ingest. Cutting mid-layer is safe: nothing reads a layer's rows
+// merge into an SST. Cutting mid-layer is safe: nothing reads a layer's rows
 // until the next layer begins, and keys are globally unique, so segments may
 // cover overlapping key ranges without conflict. Segments keep the merge
-// fan-in small, bound temp-disk usage, and overlap merge/ingest work with the
+// fan-in small, bound temp-disk usage, and overlap merge work with the
 // producer's compute instead of serializing it at the layer boundary.
 const synthLayerSegmentRows = 8_000_000
 
@@ -394,7 +398,7 @@ func synthLayerSegmentLimit() int64 {
 }
 
 // synthLayerSegment is one finalized batch of sorted spill chunks awaiting
-// merge + ingest on the session's background worker.
+// merge on the session's background worker.
 type synthLayerSegment struct {
 	name   string
 	chunks []string
@@ -404,11 +408,12 @@ type synthLayerSegment struct {
 // rows as encoded (key, value) pairs in a background-sorted spill sorter.
 // Every segLimit rows the current sorter is finalized into a segment and
 // queued for the background worker, which k-way merges the segment's chunks
-// into one SST and ingests it while the producer keeps encoding. Finish
-// flushes the tail segment and waits the worker out. Encoding happens at Add
-// time, so the session never retains references into the caller's reused
-// buffers. One session at a time; the expansion driver is the single
-// producer.
+// into one SST while the producer keeps encoding. The producer ingests
+// finished SSTs on its next Add or at Finish, under writeMu; the worker
+// never touches the DB. Finish flushes the tail segment, waits the worker
+// out, and ingests what remains. Encoding happens at Add time, so the
+// session never retains references into the caller's reused buffers. One
+// session at a time; the expansion driver is the single producer.
 type synthGrantLayerSession struct {
 	dir      string
 	sorter   *spillSorter
@@ -418,13 +423,14 @@ type synthGrantLayerSession struct {
 	segLimit int64
 
 	// segCh carries finalized segments to the worker; its capacity bounds
-	// how many merged-but-uningested segments can stack up before Add blocks
-	// (backpressure). segErr holds the worker's first failure, surfaced on
-	// the next Add/Finish.
+	// how many segments can stack up before Add blocks (backpressure).
+	// segMu guards segErr (the worker's first failure, surfaced on the next
+	// Add/Finish) and ready (merged SST paths awaiting ingest).
 	segCh  chan synthLayerSegment
 	segWG  sync.WaitGroup
 	segMu  sync.Mutex
 	segErr error
+	ready  []string
 
 	// arenaFree recycles the 128MiB chunk arenas across all of the
 	// session's segment sorters (see spillArenaFreeList).
@@ -450,6 +456,20 @@ func (s *synthGrantLayerSession) takeErr() error {
 	s.segMu.Lock()
 	defer s.segMu.Unlock()
 	return s.segErr
+}
+
+func (s *synthGrantLayerSession) pushReady(sstPath string) {
+	s.segMu.Lock()
+	s.ready = append(s.ready, sstPath)
+	s.segMu.Unlock()
+}
+
+func (s *synthGrantLayerSession) takeReady() []string {
+	s.segMu.Lock()
+	defer s.segMu.Unlock()
+	out := s.ready
+	s.ready = nil
+	return out
 }
 
 func (s *synthGrantLayerSession) segName() string {
@@ -481,48 +501,31 @@ func (s *synthGrantLayerSession) cutSegment() error {
 // EndSync, so no inline index maintenance is skipped by taking this path.
 // The boolean is part of the store-level contract (non-Pebble stores report
 // false and callers fall back to StoreNewExpandedGrantContributions).
-func (e *Engine) BeginSynthesizedGrantLayer(ctx context.Context) (bool, error) {
-	if err := e.checkWritable(); err != nil {
+func (r *Records) BeginSynthesizedGrantLayer(ctx context.Context) (bool, error) {
+	err := r.e.withWrite(func() error {
+		if err := r.e.requireCurrentSync(); err != nil {
+			return err
+		}
+		if r.e.synthLayer != nil {
+			return errors.New("pebble: synthesized grant layer session already open")
+		}
+		r.e.synthLayer = &synthGrantLayerSession{
+			now:      timestamppb.Now(),
+			rec:      &v3.GrantRecord{},
+			segLimit: synthLayerSegmentLimit(),
+		}
+		return nil
+	})
+	if err != nil {
 		return false, err
-	}
-	if err := e.requireCurrentSync(); err != nil {
-		return false, err
-	}
-	e.synthLayerMu.Lock()
-	defer e.synthLayerMu.Unlock()
-	if e.synthLayer != nil {
-		return false, errors.New("pebble: synthesized grant layer session already open")
-	}
-	e.synthLayer = &synthGrantLayerSession{
-		now:      timestamppb.Now(),
-		rec:      &v3.GrantRecord{},
-		segLimit: synthLayerSegmentLimit(),
 	}
 	return true, nil
 }
 
-// loadSynthLayer returns the open layer session (or nil) under synthLayerMu.
-func (e *Engine) loadSynthLayer() *synthGrantLayerSession {
-	e.synthLayerMu.Lock()
-	defer e.synthLayerMu.Unlock()
-	return e.synthLayer
-}
-
-// takeSynthLayer detaches and returns the open layer session (or nil) under
-// synthLayerMu, so Finish/Abort can tear it down without racing each other
-// or Close.
-func (e *Engine) takeSynthLayer() *synthGrantLayerSession {
-	e.synthLayerMu.Lock()
-	defer e.synthLayerMu.Unlock()
-	s := e.synthLayer
-	e.synthLayer = nil
-	return s
-}
-
 // initSynthLayerSession lazily allocates the session's temp dir, first
-// sorter, and background merge+ingest worker on the first Add.
-func (e *Engine) initSynthLayerSession(ctx context.Context, s *synthGrantLayerSession) error {
-	dir, err := e.prepareStagingDir("", "pebble-synth-grant-layer-")
+// sorter, and background merge worker on the first Add.
+func (r *Records) initSynthLayerSession(ctx context.Context, s *synthGrantLayerSession) error {
+	dir, err := r.e.prepareStagingDir("", "pebble-synth-grant-layer-")
 	if err != nil {
 		return fmt.Errorf("synth grant layer: mkdir temp: %w", err)
 	}
@@ -543,60 +546,57 @@ func (e *Engine) initSynthLayerSession(ctx context.Context, s *synthGrantLayerSe
 		defer s.segWG.Done()
 		for seg := range s.segCh {
 			// After a failure (or abort), drain remaining segments without
-			// touching the DB; Finish surfaces the stored error.
+			// merging; Finish surfaces the stored error.
 			if s.takeErr() != nil {
 				continue
 			}
-			if err := e.ingestSynthLayerSegment(ctx, s.dir, seg); err != nil {
+			// The merge unlinks each chunk as it drains it; a merge that
+			// fails partway leaves its remaining chunks, and the SST, to the
+			// session's final dir cleanup.
+			sstPath := filepath.Join(s.dir, seg.name+".sst")
+			if err := mergeSortedSpillChunksToSST(ctx, r.e.fs(), sstPath, seg.name, seg.chunks); err != nil {
 				s.setErr(err)
+				continue
 			}
+			s.pushReady(sstPath)
 		}
 	}()
 	return nil
 }
 
-// ingestSynthLayerSegment merges one segment's sorted chunks into an SST and
-// ingests it. Chunk files are deleted once merged; the SST path is left for
-// the session's final dir cleanup (Pebble links/copies it on ingest).
-//
-// Runs on the session's background worker, which deliberately bypasses the
-// engine write barrier (an Add holding writeMu can block on the bounded
-// segment channel waiting for this worker, so worker-takes-writeMu would
-// deadlock). The db itself stays valid for the worker's whole life — Close
-// drains the worker via AbortSynthesizedGrantLayer before tearing the db
-// down — but CheckpointTo's Flush→Checkpoint→WAL-truncate window must not
-// see an ingest land in the middle: pebble's flushable-ingest path writes a
-// WAL record referencing the ingested SSTs, and truncateCheckpointWALs would
-// discard it from the snapshot. checkpointMu is that barrier.
-func (e *Engine) ingestSynthLayerSegment(ctx context.Context, dir string, seg synthLayerSegment) error {
-	sstPath := filepath.Join(dir, seg.name+".sst")
-	if err := mergeSortedSpillChunksToSST(ctx, e.fs(), sstPath, seg.name, seg.chunks); err != nil {
-		return err
-	}
-	for _, chunk := range seg.chunks {
-		_ = os.Remove(chunk)
-	}
-	e.checkpointMu.RLock()
-	defer e.checkpointMu.RUnlock()
-	if err := e.db.IngestSSTs(ctx, []string{sstPath}); err != nil {
-		return fmt.Errorf("synth grant layer: ingest segment %s: %w", seg.name, err)
+// ingestReadyLocked ingests the SSTs the worker has finished, one call per
+// SST because segments cover overlapping key ranges. Requires writeMu, so
+// an ingest can never land inside CheckpointTo's Flush→Checkpoint→truncate
+// window: pebble's flushable-ingest path writes a WAL record naming the
+// SSTs, and truncateCheckpointWALs would discard it from the snapshot.
+func (r *Records) ingestReadyLocked(ctx context.Context, s *synthGrantLayerSession) error {
+	for _, sstPath := range s.takeReady() {
+		if err := r.e.db.IngestSSTs(ctx, []string{sstPath}); err != nil {
+			err = fmt.Errorf("synth grant layer: ingest %s: %w", filepath.Base(sstPath), err)
+			s.setErr(err)
+			return err
+		}
 	}
 	return nil
 }
 
 // AddSynthesizedGrantLayerContributions encodes records into the open layer
-// session. Rows become readable as their segment is ingested; callers must
-// not rely on visibility before FinishSynthesizedGrantLayer returns.
-func (e *Engine) AddSynthesizedGrantLayerContributions(ctx context.Context, records []synthesizedGrantRecord) error {
+// session. Rows become readable as the producer ingests finished segments
+// on later Adds; callers must not rely on visibility before
+// FinishSynthesizedGrantLayer returns.
+func (r *Records) AddSynthesizedGrantLayerContributions(ctx context.Context, records []synthesizedGrantRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	return e.withWrite(func() error {
-		s := e.loadSynthLayer()
+	return r.e.withWrite(func() error {
+		s := r.e.synthLayer
 		if s == nil {
 			return errors.New("pebble: no open synthesized grant layer session")
 		}
 		if err := s.takeErr(); err != nil {
+			return err
+		}
+		if err := r.ingestReadyLocked(ctx, s); err != nil {
 			return err
 		}
 		if s.sorter == nil {
@@ -607,15 +607,15 @@ func (e *Engine) AddSynthesizedGrantLayerContributions(ctx context.Context, reco
 			// (cheap) rebuild at EndSync. The reverse order could leave an
 			// initialized session whose later Adds skip this block, ingesting
 			// rows with the rebuild unarmed.
-			if err := e.db.ArmDeferredGrantIndex(); err != nil {
+			if err := r.e.db.ArmDeferredGrantIndex(); err != nil {
 				return err
 			}
-			if err := e.initSynthLayerSession(ctx, s); err != nil {
+			if err := r.initSynthLayerSession(ctx, s); err != nil {
 				return err
 			}
 		}
-		e.synthesizedWriteCalls.Add(1)
-		e.synthesizedWriteRows.Add(int64(len(records)))
+		r.e.synthesizedWriteCalls.Add(1)
+		r.e.synthesizedWriteRows.Add(int64(len(records)))
 		for i := range records {
 			rec := &records[i]
 			if rec.entitlement == nil || rec.principal == nil || len(rec.sources) == 0 {
@@ -652,16 +652,18 @@ func (e *Engine) AddSynthesizedGrantLayerContributions(ctx context.Context, reco
 }
 
 // FinishSynthesizedGrantLayer flushes the session's tail segment, waits for
-// the background worker to merge and ingest every queued segment, and closes
-// the session. No-op if no session is open or the session saw no rows.
-func (e *Engine) FinishSynthesizedGrantLayer(ctx context.Context) error {
-	return e.withWrite(func() error {
-		s := e.takeSynthLayer()
+// the background worker to merge every queued segment, ingests the merged
+// SSTs, and closes the session. No-op if no session is open or the session
+// saw no rows.
+func (r *Records) FinishSynthesizedGrantLayer(ctx context.Context) error {
+	return r.e.withWrite(func() error {
+		s := r.e.synthLayer
+		r.e.synthLayer = nil
 		if s == nil {
 			return nil
 		}
 		if s.dir != "" {
-			defer e.removeStagingDir(s.dir)
+			defer r.e.removeStagingDir(s.dir)
 		}
 		if s.sorter == nil {
 			return nil
@@ -678,20 +680,26 @@ func (e *Engine) FinishSynthesizedGrantLayer(ctx context.Context) error {
 		if err := s.takeErr(); err != nil && finishErr == nil {
 			finishErr = err
 		}
-		return finishErr
+		if finishErr != nil {
+			return finishErr
+		}
+		return r.ingestReadyLocked(ctx, s)
 	})
 }
 
 // AbortSynthesizedGrantLayer discards an in-flight layer session: already
 // ingested segments remain in the DB (their rows are idempotent overwrites on
-// retry), staged chunks are dropped. Safe to call with no open session.
-//
-// Deliberately does NOT take the engine write barrier — Close calls it after
-// setting the closing flag (withWrite would refuse), and it must stay callable
-// as a cleanup path when a writer holding writeMu panicked. The synthLayerMu
-// take keeps the pointer handoff race-free against Begin/Add/Finish/Close.
-func (e *Engine) AbortSynthesizedGrantLayer(ctx context.Context) error {
-	s := e.takeSynthLayer()
+// retry), staged chunks and merged-but-uningested SSTs are dropped. Safe to
+// call with no open session, and after Close (it does not touch the DB).
+func (r *Records) AbortSynthesizedGrantLayer(ctx context.Context) error {
+	r.e.writeMu.Lock()
+	defer r.e.writeMu.Unlock()
+	return r.abortSynthesizedGrantLayerLocked(ctx)
+}
+
+func (r *Records) abortSynthesizedGrantLayerLocked(_ context.Context) error {
+	s := r.e.synthLayer
+	r.e.synthLayer = nil
 	if s == nil {
 		return nil
 	}
@@ -699,29 +707,29 @@ func (e *Engine) AbortSynthesizedGrantLayer(ctx context.Context) error {
 		s.sorter.abort()
 	}
 	if s.segCh != nil {
-		// Make the worker drain queued segments without ingesting them.
+		// Make the worker drain queued segments without merging them.
 		s.setErr(errors.New("pebble: synthesized grant layer session aborted"))
 		close(s.segCh)
 		s.segWG.Wait()
 	}
 	if s.dir != "" {
-		e.removeStagingDir(s.dir)
+		r.e.removeStagingDir(s.dir)
 	}
 	return nil
 }
 
-func (e *Engine) putSynthesizedGrantContributionsBatch(ctx context.Context, records []synthesizedGrantRecord) error {
-	return e.withWrite(func() error {
-		if err := e.requireCurrentSync(); err != nil {
+func (r *Records) putSynthesizedGrantContributionsBatch(ctx context.Context, records []synthesizedGrantRecord) error {
+	return r.e.withWrite(func() error {
+		if err := r.e.requireCurrentSync(); err != nil {
 			return err
 		}
-		batch := e.db.NewRecordBatch()
+		batch := r.e.db.NewRecordBatch()
 		defer batch.Close()
 
 		now := timestamppb.Now()
 		var keyScratch, valScratch []byte
 		var srcScratch batonGrant.Sources
-		r := &v3.GrantRecord{} // reused across rows; see fillSynthGrantRecord
+		rec2 := &v3.GrantRecord{} // reused across rows; see fillSynthGrantRecord
 		for i := range records {
 			rec := &records[i]
 			if rec.entitlement == nil || rec.principal == nil || len(rec.sources) == 0 {
@@ -730,8 +738,8 @@ func (e *Engine) putSynthesizedGrantContributionsBatch(ctx context.Context, reco
 			keyScratch = appendGrantIdentityKey(keyScratch[:0], rec.id)
 			// external_id first; see AddSynthesizedGrantLayerContributions.
 			valScratch = appendSynthGrantExternalIDWire(valScratch[:0], rec)
-			fillSynthGrantRecord(r, rec, now)
-			val, err := marshalRecordAppend(valScratch, r)
+			fillSynthGrantRecord(rec2, rec, now)
+			val, err := marshalRecordAppend(valScratch, rec2)
 			if err != nil {
 				return err
 			}
@@ -741,19 +749,19 @@ func (e *Engine) putSynthesizedGrantContributionsBatch(ctx context.Context, reco
 			valScratch = val
 			// Deferred regime: synthesized grants are brand-new (no prior
 			// row) and never expandable (needsExpansion=false).
-			if err := batch.StageGrantPutDeferred(keyScratch, val, false, false); err != nil {
+			if err := batch.StageGrantPutDeferred(keyScratch, val, nil, false); err != nil {
 				return err
 			}
 		}
-		if e.test.recordCommitHook != nil {
-			if err := e.test.recordCommitHook(); err != nil {
+		if r.e.test.recordCommitHook != nil {
+			if err := r.e.test.recordCommitHook(); err != nil {
 				return err
 			}
 		}
 		// One atomic commit: rows and their obligations ride the same
 		// batch, so a primary commit landing without its index entries
 		// is unexpressible.
-		return batch.Commit(pebble.NoSync)
+		return batch.Commit(recordWriteOpts)
 	})
 }
 
@@ -764,19 +772,19 @@ func (e *Engine) putSynthesizedGrantContributionsBatch(ctx context.Context, reco
 // across the whole sync (not just within this batch). Primary + index key/value
 // encoding — including the proto marshal — runs in parallel across GOMAXPROCS
 // workers; a single goroutine then stages the pre-encoded bytes into a single
-// RecordBatch and commits it (NoSync during a fresh sync).
+// RecordBatch and commits it.
 //
 // Unlike PutGrantRecords this skips the per-record db.Get that PutGrantRecords
 // performs on every batch after the first of a fresh sync. That read-before-
 // write only exists to clean up stale index entries when an external_id is
 // rewritten within a sync — impossible when the caller guarantees global
 // uniqueness for the imported sync.
-func (e *Engine) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3.GrantRecord) error {
+func (r *Records) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3.GrantRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	return e.withWrite(func() error {
-		if !e.IsFreshSync() {
+	return r.e.withWrite(func() error {
+		if !r.e.IsFreshSync() {
 			return errors.New("UnsafePutUniqueGrantRecords: sync is not fresh")
 		}
 		// Fail-loud defense (review suggestion): on the fresh syncs this
@@ -785,14 +793,14 @@ func (e *Engine) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3
 		// invalidation is a no-op. If digests ever read as present here,
 		// the freshness contract itself is broken — refuse rather than
 		// silently tombstone the digest keyspace of a trusted import.
-		if e.db.GrantDigestsPresent() {
+		if r.e.db.GrantDigestsPresent() {
 			return errors.New("UnsafePutUniqueGrantRecords: digest state present on a fresh sync; freshness contract violated")
 		}
 		// Consume the fresh-grants-empty bit: the keyspace is no longer
 		// provably empty, so a subsequent PutGrantRecords in this sync must
 		// take its read-before-write path to clean up index entries on
 		// overwrites of identities written here.
-		_ = e.takeFreshGrantsEmpty()
+		_ = r.e.takeFreshGrantsEmpty()
 
 		type encoded struct {
 			priKey         []byte
@@ -828,11 +836,11 @@ func (e *Engine) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3
 					if failed.Load() {
 						return
 					}
-					r := records[i]
-					if r == nil {
+					rec := records[i]
+					if rec == nil {
 						continue
 					}
-					val, err := marshalRecord(r)
+					val, err := marshalRecord(rec)
 					if err != nil {
 						errMu.Lock()
 						if encErr == nil {
@@ -842,7 +850,7 @@ func (e *Engine) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3
 						failed.Store(true)
 						return
 					}
-					id, err := grantIdentityFromRecord(r)
+					id, err := grantIdentityFromRecord(rec)
 					if err != nil {
 						errMu.Lock()
 						if encErr == nil {
@@ -855,7 +863,7 @@ func (e *Engine) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3
 					enc[i] = encoded{
 						priKey:         encodeGrantIdentityKey(id),
 						priVal:         val,
-						needsExpansion: r.GetNeedsExpansion(),
+						needsExpansion: rec.GetNeedsExpansion(),
 					}
 				}
 			}(lo, hi)
@@ -865,7 +873,7 @@ func (e *Engine) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3
 			return encErr
 		}
 
-		batch := e.db.NewRecordBatch()
+		batch := r.e.db.NewRecordBatch()
 		defer batch.Close()
 		for i := range enc {
 			if enc[i].priKey == nil {
@@ -875,15 +883,12 @@ func (e *Engine) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3
 			// the typed op splices index keys from the primary key on the
 			// staging goroutine — cheaper than the encode-from-identity
 			// the parallel workers used to do, and unforgettable.
-			if err := batch.StageGrantPutInline(enc[i].priKey, enc[i].priVal, false, enc[i].needsExpansion); err != nil {
+			if err := batch.StageGrantPutInline(enc[i].priKey, enc[i].priVal, nil, enc[i].needsExpansion); err != nil {
 				return err
 			}
 		}
 
-		opts := writeOpts(e.opts.durability)
-		if e.IsFreshSync() {
-			opts = pebble.NoSync
-		}
+		opts := recordWriteOpts
 		// One atomic commit: rows and their obligations ride the same
 		// batch, so a primary commit landing without its index entries
 		// is unexpressible.
@@ -893,75 +898,202 @@ func (e *Engine) UnsafePutUniqueGrantRecords(ctx context.Context, records ...*v3
 
 // GetGrantRecord fetches a grant record by its raw public id via the
 // bare-id lookup (candidate-split probing, exactly-one rule — lookup.go).
-func (e *Engine) GetGrantRecord(ctx context.Context, externalID string) (*v3.GrantRecord, error) {
-	id, err := e.resolveGrantIdentityByExternalID(ctx, externalID)
+func (r *Records) GetGrantRecord(ctx context.Context, externalID string) (*v3.GrantRecord, error) {
+	id, err := r.resolveGrantIdentityByExternalID(ctx, externalID)
 	if err != nil {
 		return nil, err
 	}
 	key := encodeGrantIdentityKey(id)
-	val, closer, err := e.db.Get(key)
+	val, closer, err := r.e.db.Get(key)
 	if err != nil {
 		return nil, err
 	}
 	defer closer.Close()
-	r := &v3.GrantRecord{}
-	if err := unmarshalRecord(val, r); err != nil {
+	rec := &v3.GrantRecord{}
+	if err := unmarshalRecord(val, rec); err != nil {
 		return nil, fmt.Errorf("GetGrantRecord: unmarshal: %w", err)
 	}
-	return r, nil
+	return rec, nil
 }
 
 // DeleteGrantRecord removes a grant and its index entries by raw public id.
 // A missing/unresolvable id is a no-op; an ambiguous id is an error (a
 // lossy string must never guess a delete).
-func (e *Engine) DeleteGrantRecord(ctx context.Context, externalID string) error {
-	return e.withWrite(func() error {
-		id, err := e.resolveGrantIdentityByExternalID(ctx, externalID)
+func (r *Records) DeleteGrantRecord(ctx context.Context, externalID string) error {
+	return r.e.withWrite(func() error {
+		id, err := r.resolveGrantIdentityByExternalID(ctx, externalID)
 		if err != nil {
 			if errors.Is(err, pebble.ErrNotFound) {
 				return nil
 			}
 			return err
 		}
-		return e.deleteGrantByIdentityLocked(id)
+		return r.deleteGrantByIdentityLocked(id)
 	})
 }
 
 // DeleteGrantByIdentityRefs removes a grant addressed by its structural
 // refs — the exact delete path for callers that hold the full grant. No
 // lossy id string is involved. Deleting a non-existent grant is a no-op.
-func (e *Engine) DeleteGrantByIdentityRefs(ctx context.Context, r *v3.GrantRecord) error {
-	id, err := grantIdentityFromRecord(r)
+func (r *Records) DeleteGrantByIdentityRefs(ctx context.Context, rec *v3.GrantRecord) error {
+	id, err := grantIdentityFromRecord(rec)
 	if err != nil {
 		return fmt.Errorf("DeleteGrantByIdentityRefs: %w", err)
 	}
-	return e.withWrite(func() error {
-		return e.deleteGrantByIdentityLocked(id)
+	return r.e.withWrite(func() error {
+		return r.deleteGrantByIdentityLocked(id)
 	})
+}
+
+// grantDeleteBatchChunk bounds how many grant deletes ride one RecordBatch.
+//
+// Sized for peak batch memory, not for fsync count. A staged delete is 6
+// batch ops (primary + by_principal + by_needs_expansion + the two digest
+// DeleteRanges + the global root), and its bytes are dominated by the
+// entitlement id repeated across them: measured on this engine, one grant
+// stages ~225 B at a 16-char entitlement id, ~640 B at 75 chars, and ~1.6 KB
+// at 215 chars. So 1000 grants is ~0.2–1.6 MiB of in-memory batch, while
+// 10000 would be ~2.2–16 MiB and keeps scaling with id length.
+//
+// The fsync count barely cares: against the ~90000 fsyncs the batching
+// removes, 90 commits versus 9 is noise, so the 10x lower peak memory is the
+// better side of that trade.
+const grantDeleteBatchChunk = 1000
+
+// DeleteGrantsByIdentityRefs is the plural sibling of
+// DeleteGrantByIdentityRefs: it removes N grants addressed by their
+// structural refs, staging the deletes into chunked RecordBatches instead of
+// one commit per grant.
+//
+// Why this exists: the singular path commits once per grant with
+// pebble.Sync (the engine's default durability), so a bulk caller pays one
+// fsync per grant. On network-attached storage that is ~10ms each — the
+// syncer's external-principal cleanup measured ~956s to delete ~90k grants.
+// Chunking amortizes the fsync across the chunk. Durability is deliberately
+// unchanged: each chunk still commits with writeOpts(e.opts.durability), so
+// crash semantics are identical, only the fsync count drops.
+//
+// Per-grant semantics match deleteGrantByIdentityLocked exactly, including
+// the existence probe: an absent key stages nothing, so a delete of a
+// non-existent grant stays a true no-op and does not invalidate the
+// entitlement's digest partition.
+//
+// The chunk is also the unit of cancellation — see deleteGrantsByIdentities.
+func (r *Records) DeleteGrantsByIdentityRefs(ctx context.Context, records ...*v3.GrantRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	ids := make([]grantIdentity, 0, len(records))
+	for _, rec := range records {
+		id, err := grantIdentityFromRecord(rec)
+		if err != nil {
+			return fmt.Errorf("DeleteGrantsByIdentityRefs: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return r.deleteGrantsByIdentities(ctx, grantDeleteBatchChunk, ids)
+}
+
+// deleteGrantsByIdentities commits ids in chunk-sized RecordBatches under a
+// single write-lock acquisition. chunk is a parameter so tests can drive the
+// boundary without a grantDeleteBatchChunk-sized fixture.
+//
+// ctx is re-checked at every chunk boundary: a 90k-grant delete is otherwise
+// uninterruptible. Aborting mid-way is safe: committed chunks are durable
+// and the caller's dirty flag is already set, and a resumed sync re-derives
+// its delete set and re-issues these deletes, which are idempotent. The
+// sealed state cannot change mid-call: seal takes writeMu, which this holds.
+func (r *Records) deleteGrantsByIdentities(ctx context.Context, chunk int, ids []grantIdentity) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	// A non-positive chunk would make the loop below never advance, spinning
+	// forever while holding the write lock — an unkillable hang. No
+	// production caller can reach that (both pass the constant), so clamp
+	// rather than error: the call still does exactly what it was asked to
+	// do, just at the default chunking.
+	if chunk <= 0 {
+		chunk = grantDeleteBatchChunk
+	}
+	// One lock acquisition for the whole call, not one per grant.
+	return r.e.withWrite(func() error {
+		for start := 0; start < len(ids); start += chunk {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			end := min(start+chunk, len(ids))
+			if err := r.deleteGrantsByIdentityChunkLocked(ids[start:end]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// deleteGrantsByIdentityChunkLocked stages one chunk of grant deletes into a
+// single RecordBatch and commits it once. Caller holds the engine write lock.
+func (r *Records) deleteGrantsByIdentityChunkLocked(ids []grantIdentity) error {
+	batch := r.e.db.NewRecordBatch()
+	defer batch.Close()
+
+	staged := 0
+	for _, id := range ids {
+		ok, err := r.stageGrantDeleteIfPresentLocked(batch, id)
+		if err != nil {
+			return err
+		}
+		if ok {
+			staged++
+		}
+	}
+	if staged == 0 {
+		return nil
+	}
+	return batch.Commit(writeOpts(r.e.opts.durability))
+}
+
+// stageGrantDeleteIfPresentLocked stages one grant row's removal (and the
+// index/digest obligations the typed op derives) into batch, reporting
+// whether anything was staged. A missing row stages nothing — staging
+// unconditionally would emit digest invalidations for identities that never
+// existed. Caller holds the engine write lock.
+//
+// Shared by the singular and batched delete paths so they cannot drift.
+func (r *Records) stageGrantDeleteIfPresentLocked(batch *rawdb.RecordBatch, id grantIdentity) (bool, error) {
+	key := encodeGrantIdentityKey(id)
+
+	oldVal, closer, err := r.e.db.Get(key)
+	if err != nil {
+		if errors.Is(err, pebble.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	// StageGrantDelete derives the source-scope index cleanup from oldVal, so
+	// the closer stays open across the call. It copies what it keeps, so the
+	// staged batch holds nothing that outlives the release below.
+	if err := batch.StageGrantDelete(key, oldVal); err != nil {
+		closer.Close()
+		return false, err
+	}
+	closer.Close()
+	return true, nil
 }
 
 // deleteGrantByIdentityLocked deletes one grant row and its index entries.
 // Caller holds the engine write lock (withWrite).
-func (e *Engine) deleteGrantByIdentityLocked(id grantIdentity) error {
-	key := encodeGrantIdentityKey(id)
-
-	// Existence probe only: delete of non-existent stays a no-op, and
-	// the typed op derives all cleanup keys from the primary key.
-	_, closer, err := e.db.Get(key)
-	if err != nil {
-		if errors.Is(err, pebble.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	closer.Close()
-
-	batch := e.db.NewRecordBatch()
+func (r *Records) deleteGrantByIdentityLocked(id grantIdentity) error {
+	batch := r.e.db.NewRecordBatch()
 	defer batch.Close()
-	if err := batch.StageGrantDelete(key); err != nil {
+
+	staged, err := r.stageGrantDeleteIfPresentLocked(batch, id)
+	if err != nil {
 		return err
 	}
-	return batch.Commit(writeOpts(e.opts.durability))
+	if !staged {
+		return nil
+	}
+	return batch.Commit(writeOpts(r.e.opts.durability))
 }
 
 // grantIndexKeys returns the secondary-index keys for r. Folded families
@@ -973,10 +1105,13 @@ func grantIndexKeys(r *v3.GrantRecord) [][]byte {
 	if err != nil {
 		return nil
 	}
-	keys := make([][]byte, 0, 2)
+	keys := make([][]byte, 0, 3)
 	keys = append(keys, encodeGrantByPrincipalIdentityIndexKey(id))
 	if r.GetNeedsExpansion() {
 		keys = append(keys, encodeGrantByNeedsExpansionIdentityIndexKey(id))
+	}
+	if scope := r.GetSourceScopeKey(); scope != "" {
+		keys = append(keys, encodeGrantBySourceScopeIndexKey(scope, id))
 	}
 	return keys
 }
@@ -991,30 +1126,21 @@ func grantIndexKeys(r *v3.GrantRecord) [][]byte {
 // marker through the Open-wired RecordDerivers — a caller can no
 // longer stage a grant row and forget what it owes.
 
-// The deferred-marker arm/clear contract (CAS + durable key agreement
-// on both edges) lives on rawdb (ArmDeferredGrantIndex /
-// ClearDeferredGrantIndexMarker): the marker is write-side crash
-// state the typed record ops consume directly.
-
-// clearDeferredIdxPending drops both forms of the marker after a
-// successful rebuild, under the engine write barrier so the clear
-// can't interleave with a concurrent writer's arm (which would leave
-// the atomic flag armed but the durable marker deleted, or vice
-// versa). Ordering and failure semantics live in rawdb's
-// ClearDeferredGrantIndexMarker.
+// clearDeferredIdxPending clears the durable deferred-index obligations after
+// a successful rebuild while the engine remains sealed.
 func (e *Engine) clearDeferredIdxPending() error {
 	// AllowSealed: runs inside EndSync's sealed finalize window, right
 	// after the deferred build (see Adapter.EndSync).
 	return e.withWriteAllowSealed(func() error {
-		return e.db.ClearDeferredGrantIndexMarker()
+		return e.db.ClearDeferredGrantIndexMarkers()
 	})
 }
 
 // IterateGrants iterates all grants in primary-key order. yield returns
 // false to stop iteration.
-func (e *Engine) IterateGrants(ctx context.Context, yield func(*v3.GrantRecord) bool) error {
+func (r *Records) IterateGrants(ctx context.Context, yield func(*v3.GrantRecord) bool) error {
 	prefix := encodeGrantPrefix()
-	iter, err := e.db.NewIter(&pebble.IterOptions{
+	iter, err := r.e.db.NewIter(&pebble.IterOptions{
 		LowerBound: prefix,
 		UpperBound: upperBoundOf(prefix),
 	})
@@ -1023,11 +1149,11 @@ func (e *Engine) IterateGrants(ctx context.Context, yield func(*v3.GrantRecord) 
 	}
 	defer iter.Close()
 	for iter.First(); iter.Valid(); iter.Next() {
-		r := &v3.GrantRecord{}
-		if err := unmarshalRecord(iter.Value(), r); err != nil {
+		rec := &v3.GrantRecord{}
+		if err := unmarshalRecord(iter.Value(), rec); err != nil {
 			return fmt.Errorf("iterate grants: %w", err)
 		}
-		if !yield(r) {
+		if !yield(rec) {
 			return nil
 		}
 	}
@@ -1038,8 +1164,8 @@ func (e *Engine) IterateGrants(ctx context.Context, yield func(*v3.GrantRecord) 
 // raw entitlement id, yielding each grant in encoded principal-key order.
 // The id resolves through the bare-id lookup; an id matching no entitlement
 // iterates nothing. yield returns false to stop.
-func (e *Engine) IterateGrantsByEntitlement(ctx context.Context, entitlementID string, yield func(*v3.GrantRecord) bool) error {
-	entID, err := e.resolveGrantScanEntitlementIdentity(ctx, entitlementID)
+func (r *Records) IterateGrantsByEntitlement(ctx context.Context, entitlementID string, yield func(*v3.GrantRecord) bool) error {
+	entID, err := r.resolveGrantScanEntitlementIdentity(ctx, entitlementID)
 	if err != nil {
 		if errors.Is(err, pebble.ErrNotFound) {
 			return nil
@@ -1047,7 +1173,7 @@ func (e *Engine) IterateGrantsByEntitlement(ctx context.Context, entitlementID s
 		return err
 	}
 	indexPrefix := encodeGrantPrimaryEntitlementPrefix(entID)
-	iter, err := e.db.NewIter(&pebble.IterOptions{
+	iter, err := r.e.db.NewIter(&pebble.IterOptions{
 		LowerBound: indexPrefix,
 		UpperBound: upperBoundOf(indexPrefix),
 	})
@@ -1056,11 +1182,11 @@ func (e *Engine) IterateGrantsByEntitlement(ctx context.Context, entitlementID s
 	}
 	defer iter.Close()
 	for iter.First(); iter.Valid(); iter.Next() {
-		r := &v3.GrantRecord{}
-		if err := unmarshalRecord(iter.Value(), r); err != nil {
+		rec := &v3.GrantRecord{}
+		if err := unmarshalRecord(iter.Value(), rec); err != nil {
 			return fmt.Errorf("iterate by entitlement: %w", err)
 		}
-		if !yield(r) {
+		if !yield(rec) {
 			return nil
 		}
 	}
@@ -1068,9 +1194,9 @@ func (e *Engine) IterateGrantsByEntitlement(ctx context.Context, entitlementID s
 }
 
 // IterateGrantsByPrincipal iterates the by_principal index.
-func (e *Engine) IterateGrantsByPrincipal(ctx context.Context, principalRT, principalID string, yield func(*v3.GrantRecord) bool) error {
+func (r *Records) IterateGrantsByPrincipal(ctx context.Context, principalRT, principalID string, yield func(*v3.GrantRecord) bool) error {
 	indexPrefix := encodeGrantByPrincipalPrefix(principalRT, principalID)
-	iter, err := e.db.NewIter(&pebble.IterOptions{
+	iter, err := r.e.db.NewIter(&pebble.IterOptions{
 		LowerBound: indexPrefix,
 		UpperBound: upperBoundOf(indexPrefix),
 	})
@@ -1083,7 +1209,7 @@ func (e *Engine) IterateGrantsByPrincipal(ctx context.Context, principalRT, prin
 		if !ok {
 			continue
 		}
-		r, err := getGrantByIdentity(ctx, e.db, grantIdentity{
+		rec, err := getGrantByIdentity(ctx, r.e.db, grantIdentity{
 			entitlement: entitlementIdentity{
 				resourceTypeID: components[0],
 				resourceID:     components[1],
@@ -1099,7 +1225,7 @@ func (e *Engine) IterateGrantsByPrincipal(ctx context.Context, principalRT, prin
 			}
 			return err
 		}
-		if !yield(r) {
+		if !yield(rec) {
 			return nil
 		}
 	}
@@ -1109,9 +1235,9 @@ func (e *Engine) IterateGrantsByPrincipal(ctx context.Context, principalRT, prin
 // IterateGrantsByPrincipalResourceType iterates the by_principal index narrowed
 // to a principal resource type. Yields each grant whose principal carries the
 // given resource_type. Stops when yield returns false.
-func (e *Engine) IterateGrantsByPrincipalResourceType(ctx context.Context, principalRT string, yield func(*v3.GrantRecord) bool) error {
+func (r *Records) IterateGrantsByPrincipalResourceType(ctx context.Context, principalRT string, yield func(*v3.GrantRecord) bool) error {
 	indexPrefix := encodeGrantByPrincipalResourceTypeIdentityPrefix(principalRT)
-	iter, err := e.db.NewIter(&pebble.IterOptions{
+	iter, err := r.e.db.NewIter(&pebble.IterOptions{
 		LowerBound: indexPrefix,
 		UpperBound: upperBoundOf(indexPrefix),
 	})
@@ -1124,7 +1250,7 @@ func (e *Engine) IterateGrantsByPrincipalResourceType(ctx context.Context, princ
 		if !ok {
 			continue
 		}
-		r, err := getGrantByIdentity(ctx, e.db, grantIdentity{
+		rec, err := getGrantByIdentity(ctx, r.e.db, grantIdentity{
 			entitlement: entitlementIdentity{
 				resourceTypeID: components[1],
 				resourceID:     components[2],
@@ -1140,7 +1266,7 @@ func (e *Engine) IterateGrantsByPrincipalResourceType(ctx context.Context, princ
 			}
 			return fmt.Errorf("iterate by principal_rt: %w", err)
 		}
-		if !yield(r) {
+		if !yield(rec) {
 			return nil
 		}
 	}
@@ -1154,9 +1280,9 @@ func (e *Engine) IterateGrantsByPrincipalResourceType(ctx context.Context, princ
 // Pebble-equivalent of the SQLite partial index
 // `WHERE needs_expansion = 1`. Backs PendingExpansionPage on the
 // grant store.
-func (e *Engine) IterateGrantsByNeedsExpansion(ctx context.Context, yield func(*v3.GrantRecord) bool) error {
+func (r *Records) IterateGrantsByNeedsExpansion(ctx context.Context, yield func(*v3.GrantRecord) bool) error {
 	indexPrefix := encodeGrantByNeedsExpansionPrefix()
-	iter, err := e.db.NewIter(&pebble.IterOptions{
+	iter, err := r.e.db.NewIter(&pebble.IterOptions{
 		LowerBound: indexPrefix,
 		UpperBound: upperBoundOf(indexPrefix),
 	})
@@ -1169,7 +1295,7 @@ func (e *Engine) IterateGrantsByNeedsExpansion(ctx context.Context, yield func(*
 		if !ok {
 			continue
 		}
-		r, err := getGrantByIdentity(ctx, e.db, grantIdentity{
+		rec, err := getGrantByIdentity(ctx, r.e.db, grantIdentity{
 			entitlement: entitlementIdentity{
 				resourceTypeID: components[0],
 				resourceID:     components[1],
@@ -1185,7 +1311,7 @@ func (e *Engine) IterateGrantsByNeedsExpansion(ctx context.Context, yield func(*
 			}
 			return fmt.Errorf("iterate needs_expansion: %w", err)
 		}
-		if !yield(r) {
+		if !yield(rec) {
 			return nil
 		}
 	}

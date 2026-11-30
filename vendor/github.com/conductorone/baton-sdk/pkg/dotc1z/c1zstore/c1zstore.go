@@ -4,10 +4,10 @@
 // policy.
 //
 // This package is a dependency leaf: it imports only protos and
-// pkg/connectorstore. Storage engines (pkg/dotc1z's SQLite C1File,
-// pkg/dotc1z/engine/pebble's Adapter) implement these interfaces without
-// importing pkg/dotc1z, which lets dotc1z import the engines and register
-// them statically. Callers reference these types directly through this
+// pkg/connectorstore. Storage engines (pkg/dotc1z/engine/pebble's Adapter)
+// implement these interfaces without importing pkg/dotc1z, which lets
+// dotc1z import the engines and register them statically. Callers
+// reference these types directly through this
 // package (c1zstore.Store, c1zstore.Engine, etc.).
 package c1zstore
 
@@ -28,18 +28,10 @@ import (
 //
 //   - Grant operations with expansion-aware semantics, accessed via Grants().
 //   - Sync-run metadata operations, accessed via SyncMeta().
-//   - File-level operations (clone, diff), accessed via FileOps().
+//   - File-level operations (clone), accessed via FileOps().
 //
-// Implementations:
-//
-//   - *dotc1z.C1File — the original SQLite-backed implementation
-//     (pkg/dotc1z/c1file.go).
-//   - The Pebble v3 engine implementation opened via
-//     dotc1z.NewStore(WithEngine(EnginePebble)) (pkg/dotc1z/pebble_store.go,
-//     wrapping pkg/dotc1z/engine/pebble.Adapter).
-//
-// New implementations are expected; treat the interface methods as
-// load-bearing and the implementation list above as informational.
+// The one implementation is the Pebble v3 engine opened via dotc1z.NewStore
+// (pkg/dotc1z/pebble_store.go, wrapping pkg/dotc1z/engine/pebble.Adapter).
 //
 // The Close override replaces connectorstore.Reader.Close with an
 // explicit context parameter.
@@ -60,4 +52,18 @@ type Store interface {
 	Close(ctx context.Context) error
 
 	SessionStore() sessions.SessionStore
+}
+
+// GrantGenerationDigest binds derived metadata to the exact grant generation
+// stored in an artifact.
+type GrantGenerationDigest struct {
+	Hash       []byte
+	Count      int64
+	ABIVersion uint32
+}
+
+// GrantGenerationDigestReader is implemented by stores that persist an exact
+// whole-file grant digest at seal time.
+type GrantGenerationDigestReader interface {
+	GrantGenerationDigest(ctx context.Context) (GrantGenerationDigest, bool, error)
 }

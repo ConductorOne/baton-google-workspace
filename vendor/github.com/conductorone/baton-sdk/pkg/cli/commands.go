@@ -304,11 +304,12 @@ func MakeMainCommand[T field.Configurable](
 				}
 				opts = append(opts,
 					connectorrunner.WithActionsEnabled(),
-					connectorrunner.WithOnDemandInvokeAction(
+					connectorrunner.WithOnDemandInvokeActionWithCredentialPrinting(
 						v.GetString("file"),
 						v.GetString("invoke-action"),
 						v.GetString("invoke-action-resource-type"), // Optional resource type for resource-scoped actions
 						invokeActionArgsStruct,
+						v.GetBool("print-credentials"),
 					))
 			case v.GetBool("list-action-schemas"):
 				opts = append(opts,
@@ -349,14 +350,6 @@ func MakeMainCommand[T field.Configurable](
 				opts = append(opts,
 					connectorrunner.WithTicketingEnabled(),
 					connectorrunner.WithGetTicket(v.GetString("ticket-id")))
-			case v.GetBool("diff-syncs"):
-				opts = append(opts,
-					connectorrunner.WithDiffSyncs(
-						v.GetString("file"),
-						v.GetString("base-sync-id"),
-						v.GetString("applied-sync-id"),
-					),
-				)
 			case v.GetBool("compact-syncs"):
 				opts = append(opts,
 					connectorrunner.WithSyncCompactor(
@@ -430,6 +423,15 @@ func MakeMainCommand[T field.Configurable](
 
 		if v.GetBool("skip-grants") {
 			opts = append(opts, connectorrunner.WithSkipGrants(v.GetBool("skip-grants")))
+		}
+
+		if n := v.GetInt("list-page-window"); n > 0 {
+			if uint64(n) > uint64(^uint32(0)) {
+				return fmt.Errorf("list-page-window exceeds uint32 range")
+			}
+			opts = append(opts, connectorrunner.WithListPageWindow(uint32(n)))
+		} else if n < 0 {
+			return fmt.Errorf("list-page-window must be nonnegative")
 		}
 
 		httpTimeout := v.GetInt(field.HttpTimeoutField.GetName())

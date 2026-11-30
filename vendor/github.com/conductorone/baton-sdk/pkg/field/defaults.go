@@ -132,29 +132,17 @@ var (
 		WithHidden(true),
 	)
 
+	listPageWindow = IntField("list-page-window",
+		WithDescription("Bound successful pages per list walk; 0 = unbounded"),
+		WithPersistent(true),
+		WithExportTarget(ExportTargetNone),
+		WithHidden(true),
+	)
+
 	syncResourceTypeIDs = StringSliceField("sync-resource-types",
 		WithDescription("The resource type IDs to sync"),
 		WithPersistent(true),
 		WithExportTarget(ExportTargetNone))
-	diffSyncsField = BoolField(
-		"diff-syncs",
-		WithDescription("Create a new partial SyncID from a base and applied sync."),
-		WithHidden(true),
-		WithPersistent(true),
-		WithExportTarget(ExportTargetNone),
-	)
-	diffSyncsBaseSyncField = StringField("base-sync-id",
-		WithDescription("The base sync to diff from."),
-		WithHidden(true),
-		WithPersistent(true),
-		WithExportTarget(ExportTargetNone),
-	)
-	diffSyncsAppliedSyncField = StringField("applied-sync-id",
-		WithDescription("The sync to show diffs when applied to the base sync."),
-		WithHidden(true),
-		WithPersistent(true),
-		WithExportTarget(ExportTargetNone),
-	)
 
 	compactSyncsField = BoolField("compact-syncs",
 		WithDescription("Provide a list of sync files to compact into a single c1z file and sync ID."),
@@ -197,6 +185,12 @@ var (
 	invokeActionResourceTypeField = StringField("invoke-action-resource-type",
 		WithHidden(true),
 		WithDescription("The resource type ID for resource-scoped actions"),
+		WithPersistent(true),
+		WithExportTarget(ExportTargetNone),
+	)
+	printCredentialsField = BoolField("print-credentials",
+		WithHidden(true),
+		WithDescription("Print decrypted credentials returned by local operations"),
 		WithPersistent(true),
 		WithExportTarget(ExportTargetNone),
 	)
@@ -288,6 +282,14 @@ var (
 		WithPersistent(true),
 		WithExportTarget(ExportTargetNone))
 
+	LambdaServerPerInvokeIdentityField = BoolField("lambda-per-invoke-identity",
+		WithDescription("Bind each isolated execution environment to its first authenticated invoke identity"),
+		WithExportTarget(ExportTargetNone))
+	LambdaServerAllowedHostSuffixField = StringField("lambda-allowed-host-suffix",
+		WithDescription("Allowed lowercase DNS host suffix for per-invoke identity. Must begin with \".\" or \"-\" under a domain of at least two labels, "+
+			"for example \".example.com\". Do not use a public suffix; ownership is not checked"),
+		WithExportTarget(ExportTargetNone))
+
 	LambdaServerClientIDField = StringField("lambda-client-id", WithRequired(true), WithDescription("The oauth client id to use with the configuration endpoint"),
 		WithExportTarget(ExportTargetNone))
 	LambdaServerClientSecretField = StringField("lambda-client-secret", WithRequired(true), WithDescription("The oauth client secret to use with the configuration endpoint"),
@@ -355,14 +357,15 @@ var (
 		}))
 
 	// StorageEngineField selects the dotc1z storage engine for sync tasks.
-	// Empty uses the baton-sdk default (sqlite for new files).
+	// Pebble is the only engine; the flag is kept so existing configs that
+	// pass "pebble" keep working.
 	StorageEngineField = StringField("storage-engine",
-		WithDescription("The storage engine to use when opening the sync c1z file: sqlite or pebble. "+
-			"Leave unset to use the baton-sdk default."),
+		WithDescription("The storage engine to use when opening the sync c1z file. "+
+			"Only pebble is supported; defaults to pebble when unset."),
 		WithPersistent(true),
 		WithExportTarget(ExportTargetNone),
 		WithString(func(r *StringRuler) {
-			r.In([]string{"", "sqlite", "pebble"})
+			r.In([]string{"", "pebble"})
 		}))
 
 	// TaskConcurrencyField limits concurrent Baton task execution in the runner
@@ -381,6 +384,8 @@ var (
 
 func LambdaServerFields() []SchemaField {
 	return []SchemaField{
+		LambdaServerPerInvokeIdentityField,
+		LambdaServerAllowedHostSuffixField,
 		LambdaServerClientIDField,
 		LambdaServerClientSecretField,
 		LambdaServerAuthJWTSigner,
@@ -435,13 +440,11 @@ var DefaultFields = append([]SchemaField{
 	syncResourceTypeIDs,
 	skipEntitlementsAndGrants,
 	skipGrants,
+	listPageWindow,
 	externalResourceC1ZField,
 	externalResourceEntitlementIdFilter,
 	externalResourceTraitsField,
 	KeepPreviousSyncC1ZField,
-	diffSyncsField,
-	diffSyncsBaseSyncField,
-	diffSyncsAppliedSyncField,
 	compactSyncIDsField,
 	compactFilePathsField,
 	compactOutputDirectoryField,
@@ -449,6 +452,7 @@ var DefaultFields = append([]SchemaField{
 	invokeActionField,
 	invokeActionArgsField,
 	invokeActionResourceTypeField,
+	printCredentialsField,
 	listActionSchemasField,
 	listActionSchemasResourceTypeField,
 	listResourceActionsField,

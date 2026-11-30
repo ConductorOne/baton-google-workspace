@@ -9,6 +9,7 @@
 package v1
 
 import (
+	_ "github.com/envoyproxy/protoc-gen-validate/validate"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	anypb "google.golang.org/protobuf/types/known/anypb"
@@ -81,6 +82,9 @@ const (
 	StringFieldType_STRING_FIELD_TYPE_OAUTH2                    StringFieldType = 2
 	StringFieldType_STRING_FIELD_TYPE_CONNECTOR_DERIVED_OPTIONS StringFieldType = 3
 	StringFieldType_STRING_FIELD_TYPE_FILE_UPLOAD               StringFieldType = 4
+	// A text field rendered as a multiline textarea, for values that span lines
+	// such as a PEM-encoded key. Composes with Field.is_secret.
+	StringFieldType_STRING_FIELD_TYPE_MULTILINE StringFieldType = 5
 )
 
 // Enum value maps for StringFieldType.
@@ -91,6 +95,7 @@ var (
 		2: "STRING_FIELD_TYPE_OAUTH2",
 		3: "STRING_FIELD_TYPE_CONNECTOR_DERIVED_OPTIONS",
 		4: "STRING_FIELD_TYPE_FILE_UPLOAD",
+		5: "STRING_FIELD_TYPE_MULTILINE",
 	}
 	StringFieldType_value = map[string]int32{
 		"STRING_FIELD_TYPE_TEXT_UNSPECIFIED":          0,
@@ -98,6 +103,7 @@ var (
 		"STRING_FIELD_TYPE_OAUTH2":                    2,
 		"STRING_FIELD_TYPE_CONNECTOR_DERIVED_OPTIONS": 3,
 		"STRING_FIELD_TYPE_FILE_UPLOAD":               4,
+		"STRING_FIELD_TYPE_MULTILINE":                 5,
 	}
 )
 
@@ -561,6 +567,8 @@ type Field struct {
 	xxx_hidden_IsRequired  bool                   `protobuf:"varint,5,opt,name=is_required,json=isRequired,proto3"`
 	xxx_hidden_IsOps       bool                   `protobuf:"varint,6,opt,name=is_ops,json=isOps,proto3"`
 	xxx_hidden_IsSecret    bool                   `protobuf:"varint,7,opt,name=is_secret,json=isSecret,proto3"`
+	xxx_hidden_ContentType string                 `protobuf:"bytes,8,opt,name=content_type,json=contentType,proto3"`
+	xxx_hidden_Tags        []string               `protobuf:"bytes,9,rep,name=tags,proto3"`
 	xxx_hidden_Field       isField_Field          `protobuf_oneof:"field"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
@@ -638,6 +646,20 @@ func (x *Field) GetIsSecret() bool {
 		return x.xxx_hidden_IsSecret
 	}
 	return false
+}
+
+func (x *Field) GetContentType() string {
+	if x != nil {
+		return x.xxx_hidden_ContentType
+	}
+	return ""
+}
+
+func (x *Field) GetTags() []string {
+	if x != nil {
+		return x.xxx_hidden_Tags
+	}
+	return nil
 }
 
 func (x *Field) GetStringField() *StringField {
@@ -765,6 +787,14 @@ func (x *Field) SetIsOps(v bool) {
 
 func (x *Field) SetIsSecret(v bool) {
 	x.xxx_hidden_IsSecret = v
+}
+
+func (x *Field) SetContentType(v string) {
+	x.xxx_hidden_ContentType = v
+}
+
+func (x *Field) SetTags(v []string) {
+	x.xxx_hidden_Tags = v
 }
 
 func (x *Field) SetStringField(v *StringField) {
@@ -1074,7 +1104,14 @@ type Field_builder struct {
 	Placeholder string
 	IsRequired  bool
 	IsOps       bool
-	IsSecret    bool
+	// For configuration and action arguments, the UI obscures this field. For
+	// action return types, the connector must return the value as PlaintextData
+	// through ActionHandlerWithSecrets; it is omitted from the public response
+	// and returned as EncryptedData.
+	IsSecret bool
+	// Optional: the content type of the field. Only valid for StringField, StringSliceField, & StringMapField.
+	ContentType string
+	Tags        []string
 	// Fields of oneof xxx_hidden_Field:
 	StringField          *StringField
 	IntField             *IntField
@@ -1102,6 +1139,8 @@ func (b0 Field_builder) Build() *Field {
 	x.xxx_hidden_IsRequired = b.IsRequired
 	x.xxx_hidden_IsOps = b.IsOps
 	x.xxx_hidden_IsSecret = b.IsSecret
+	x.xxx_hidden_ContentType = b.ContentType
+	x.xxx_hidden_Tags = b.Tags
 	if b.StringField != nil {
 		x.xxx_hidden_Field = &field_StringField{b.StringField}
 	}
@@ -2788,7 +2827,7 @@ var File_c1_config_v1_config_proto protoreflect.FileDescriptor
 
 const file_c1_config_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x19c1/config/v1/config.proto\x12\fc1.config.v1\x1a\x18c1/config/v1/rules.proto\x1a\x19google/protobuf/any.proto\"\xd0\x03\n" +
+	"\x19c1/config/v1/config.proto\x12\fc1.config.v1\x1a\x18c1/config/v1/rules.proto\x1a\x19google/protobuf/any.proto\x1a\x17validate/validate.proto\"\xd0\x03\n" +
 	"\rConfiguration\x12+\n" +
 	"\x06fields\x18\x01 \x03(\v2\x13.c1.config.v1.FieldR\x06fields\x12:\n" +
 	"\vconstraints\x18\x02 \x03(\v2\x18.c1.config.v1.ConstraintR\vconstraints\x12!\n" +
@@ -2817,7 +2856,7 @@ const file_c1_config_v1_config_proto_rawDesc = "" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x1b\n" +
 	"\thelp_text\x18\x03 \x01(\tR\bhelpText\x12\x16\n" +
 	"\x06fields\x18\x04 \x03(\tR\x06fields\x12\x18\n" +
-	"\adefault\x18\x05 \x01(\bR\adefault\"\x9d\b\n" +
+	"\adefault\x18\x05 \x01(\bR\adefault\"\x9a\t\n" +
 	"\x05Field\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12 \n" +
@@ -2826,7 +2865,9 @@ const file_c1_config_v1_config_proto_rawDesc = "" +
 	"\vis_required\x18\x05 \x01(\bR\n" +
 	"isRequired\x12\x15\n" +
 	"\x06is_ops\x18\x06 \x01(\bR\x05isOps\x12\x1b\n" +
-	"\tis_secret\x18\a \x01(\bR\bisSecret\x12>\n" +
+	"\tis_secret\x18\a \x01(\bR\bisSecret\x12?\n" +
+	"\fcontent_type\x18\b \x01(\tB\x1c\xfaB\x19r\x17\x10\x01\x18\x80\x012\r^[^/]+/[^/]+$\xd0\x01\x01R\vcontentType\x12:\n" +
+	"\x04tags\x18\t \x03(\tB&\xfaB#\x92\x01 \x10\x10\x18\x01\"\x1ar\x18\x10\x01\x18\x80\x012\x11^[a-zA-Z0-9_.-]+$R\x04tags\x12>\n" +
 	"\fstring_field\x18d \x01(\v2\x19.c1.config.v1.StringFieldH\x00R\vstringField\x125\n" +
 	"\tint_field\x18e \x01(\v2\x16.c1.config.v1.IntFieldH\x00R\bintField\x128\n" +
 	"\n" +
@@ -2927,13 +2968,14 @@ const file_c1_config_v1_config_proto_rawDesc = "" +
 	"!CONSTRAINT_KIND_REQUIRED_TOGETHER\x10\x01\x12 \n" +
 	"\x1cCONSTRAINT_KIND_AT_LEAST_ONE\x10\x02\x12&\n" +
 	"\"CONSTRAINT_KIND_MUTUALLY_EXCLUSIVE\x10\x03\x12 \n" +
-	"\x1cCONSTRAINT_KIND_DEPENDENT_ON\x10\x04*\xc9\x01\n" +
+	"\x1cCONSTRAINT_KIND_DEPENDENT_ON\x10\x04*\xea\x01\n" +
 	"\x0fStringFieldType\x12&\n" +
 	"\"STRING_FIELD_TYPE_TEXT_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18STRING_FIELD_TYPE_RANDOM\x10\x01\x12\x1c\n" +
 	"\x18STRING_FIELD_TYPE_OAUTH2\x10\x02\x12/\n" +
 	"+STRING_FIELD_TYPE_CONNECTOR_DERIVED_OPTIONS\x10\x03\x12!\n" +
-	"\x1dSTRING_FIELD_TYPE_FILE_UPLOAD\x10\x04B3Z1github.com/conductorone/baton-sdk/pb/c1/config/v1b\x06proto3"
+	"\x1dSTRING_FIELD_TYPE_FILE_UPLOAD\x10\x04\x12\x1f\n" +
+	"\x1bSTRING_FIELD_TYPE_MULTILINE\x10\x05B3Z1github.com/conductorone/baton-sdk/pb/c1/config/v1b\x06proto3"
 
 var file_c1_config_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_c1_config_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 23)

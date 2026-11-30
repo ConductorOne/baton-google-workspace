@@ -11,15 +11,19 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	uRateLimit "go.uber.org/ratelimit"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/metrics"
@@ -83,6 +87,31 @@ func WithMetricsHandler(handler metrics.Handler) WrapperOption {
 	return metricsHandlerOption{handler: handler}
 }
 
+type cacheKeyHeadersWrapperOption struct {
+	opt CacheOption
+}
+
+func (o cacheKeyHeadersWrapperOption) Apply(c *BaseHttpClient) {
+	c.cacheOptions = append(c.cacheOptions, o.opt)
+}
+
+// WithCacheKeyHeaders returns a WrapperOption that additionally folds the
+// named headers into the HTTP response cache key for every request this
+// client makes, on top of the default set (Accept, Content-Type, Cookie,
+// Range). Use this when requests through this client vary by a header the
+// cache wouldn't otherwise key on -- e.g. a per-call Authorization token or
+// a tenant/version header -- so requests that only differ in that header
+// don't collide in the cache. The value folded in is always read from
+// req.Header at request time, so the key can never describe a value other
+// than the one actually sent.
+//
+// Named headers must be set on the request before it reaches Do; a header
+// only added later by a transport-level RoundTripper or a cookie jar is not
+// seen by the cache lookup and will not be reflected in the key.
+func WithCacheKeyHeaders(headers ...string) WrapperOption {
+	return cacheKeyHeadersWrapperOption{opt: CacheKeyHeaders(headers...)}
+}
+
 type WrapperOption interface {
 	Apply(*BaseHttpClient)
 }
@@ -120,6 +149,7 @@ type (
 		rateLimiter    uRateLimit.Limiter
 		baseHttpCache  icache
 		metricsHandler metrics.Handler
+		cacheOptions   []CacheOption
 	}
 
 	DoOption      func(resp *WrapperResponse) error
@@ -159,6 +189,39 @@ func NewBaseHttpClientWithContext(ctx context.Context, httpClient *http.Client, 
 	return cli, nil
 }
 
+// decodeError is a success decoder failing to read a body into its target.
+// Do leaves it out of the error for a non-2xx response: that body was never
+// the success shape, and the decoder's complaint would read as the failure.
+type decodeError struct {
+	err error
+}
+
+func (e *decodeError) Error() string {
+	return e.err.Error()
+}
+
+func (e *decodeError) Unwrap() error {
+	return e.err
+}
+
+func decodeFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &decodeError{err: err}
+}
+
+func withoutDecodeErrors(errs []error) []error {
+	kept := make([]error, 0, len(errs))
+	for _, err := range errs {
+		var decodeErr *decodeError
+		if !errors.As(err, &decodeErr) {
+			kept = append(kept, err)
+		}
+	}
+	return kept
+}
+
 // WithJSONResponse is a wrapper that marshals the returned response body into
 // the provided shape. If the API should return an empty JSON body (i.e. HTTP
 // status code 204 No Content), then pass a `nil` to `response`.
@@ -167,11 +230,8 @@ func WithJSONResponse(response any) DoOption {
 		contentHeader := resp.Header.Get(ContentType)
 
 		if !IsJSONContentType(contentHeader) {
-			if len(resp.Body) != 0 {
-				// to print the response, set the envvar BATON_DEBUG_PRINT_RESPONSE_BODY as non-empty, instead
-				return fmt.Errorf("unexpected content type for JSON response: %s. status code: %d", contentHeader, resp.StatusCode)
-			}
-			return fmt.Errorf("unexpected content type for JSON response: %s. status code: %d", contentHeader, resp.StatusCode)
+			// to print the response, set the envvar BATON_DEBUG_PRINT_RESPONSE_BODY as non-empty, instead
+			return decodeFailure(fmt.Errorf("unexpected content type for JSON response: %s. status code: %d", contentHeader, resp.StatusCode))
 		}
 		if response == nil && len(resp.Body) == 0 {
 			return nil
@@ -179,7 +239,7 @@ func WithJSONResponse(response any) DoOption {
 		err := json.Unmarshal(resp.Body, response)
 		if err != nil {
 			// to print the response, set the envvar BATON_DEBUG_PRINT_RESPONSE_BODY as non-empty, instead
-			return fmt.Errorf("failed to unmarshal json response: %w. status code: %d", err, resp.StatusCode)
+			return decodeFailure(fmt.Errorf("failed to unmarshal json response: %w. status code: %d", err, resp.StatusCode))
 		}
 		return nil
 	}
@@ -194,7 +254,7 @@ func WithAlwaysJSONResponse(response any) DoOption {
 		err := json.Unmarshal(resp.Body, response)
 		if err != nil {
 			// to print the response, set the envvar BATON_DEBUG_PRINT_RESPONSE_BODY as non-empty, instead
-			return fmt.Errorf("failed to unmarshal json response: %w. status code: %d", err, resp.StatusCode)
+			return decodeFailure(fmt.Errorf("failed to unmarshal json response: %w. status code: %d", err, resp.StatusCode))
 		}
 		return nil
 	}
@@ -203,35 +263,239 @@ func WithAlwaysJSONResponse(response any) DoOption {
 func WithXMLResponse(response any) DoOption {
 	return func(resp *WrapperResponse) error {
 		if !IsXMLContentType(resp.Header.Get(ContentType)) {
-			return fmt.Errorf("unexpected content type for xml response: %s", resp.Header.Get(ContentType))
+			return decodeFailure(fmt.Errorf("unexpected content type for xml response: %s", resp.Header.Get(ContentType)))
 		}
 		if response == nil && len(resp.Body) == 0 {
 			return nil
 		}
 		err := xml.Unmarshal(resp.Body, response)
 		if err != nil {
-			return fmt.Errorf("failed to unmarshal xml response: %w. status code: %d", err, resp.StatusCode)
+			return decodeFailure(fmt.Errorf("failed to unmarshal xml response: %w. status code: %d", err, resp.StatusCode))
 		}
 		return nil
 	}
 }
 
 // Ignore content type header and always try to parse the response as XML.
+//
+// A *map[string]any target is decoded through the generic xmlMap decoder, since
+// encoding/xml cannot unmarshal into a map and would fail for every input. Any
+// other target keeps going straight to xml.Unmarshal, so callers passing a typed
+// struct are unaffected.
 func WithAlwaysXMLResponse(response any) DoOption {
 	return func(resp *WrapperResponse) error {
 		if response == nil && len(resp.Body) == 0 {
 			return nil
 		}
+		if genericResponse, ok := response.(*map[string]any); ok {
+			// Scoped to the map target so the struct path below keeps its exact
+			// existing behavior, including for 204 and empty bodies.
+			if resp.StatusCode == http.StatusNoContent {
+				return nil
+			}
+			if isSuccessStatusCode(resp.StatusCode) && len(resp.Body) == 0 {
+				return nil
+			}
+			return decodeFailure(unmarshalXMLToMap(genericResponse, resp))
+		}
 		err := xml.Unmarshal(resp.Body, response)
 		if err != nil {
-			return fmt.Errorf("failed to unmarshal xml response: %w. status code: %d", err, resp.StatusCode)
+			return decodeFailure(fmt.Errorf("failed to unmarshal xml response: %w. status code: %d", err, resp.StatusCode))
 		}
 		return nil
 	}
 }
 
+// unmarshalXMLToMap decodes an XML body into a generic map via the xmlMap decoder.
+// encoding/xml cannot unmarshal into a map directly, so any caller wanting an
+// arbitrary XML document as a map has to route through xmlMap.
+func unmarshalXMLToMap(response *map[string]any, resp *WrapperResponse) error {
+	// A typed-nil target, e.g. WithAlwaysXMLResponse((*map[string]any)(nil)), gets
+	// past an `any == nil` check because the interface still carries a type. Guard
+	// here rather than at each call site so assigning through it cannot panic.
+	// encoding/xml rejected this with "nil pointer passed to Unmarshal".
+	if response == nil {
+		return status.Error(codes.InvalidArgument, "response is nil")
+	}
+
+	var xm xmlMap
+	if err := xml.Unmarshal(resp.Body, &xm); err != nil {
+		return fmt.Errorf("failed to unmarshal xml response: %w. status code: %d", err, resp.StatusCode)
+	}
+	vMap, ok := xm.data.(map[string]any)
+	if !ok {
+		// The root's content has no map representation in two cases, and both used
+		// to fail outright with "unsupported XML structure":
+		//
+		//   - Its direct children repeat: <Users><User/><User/></Users> decodes to
+		//     a []map[string]any. A root-level list is a common API shape, so this
+		//     was a real gap rather than an edge case.
+		//   - It holds only text: <Code>OK</Code> decodes to a string.
+		//
+		// Key it by the root element name, which is otherwise discarded, so the
+		// document is reachable by a path instead of being an error.
+		//
+		// Note the arity seam this leaves: a root holding a *single* <User> decodes
+		// to a map and keeps the root stripped, so its path is "User" while the
+		// repeated case is "Users". One config cannot serve both. Closing that
+		// needs the decoder to group repeated children under their shared name,
+		// which would also make the slice case here unreachable.
+		*response = map[string]any{xm.root: xm.data}
+		return nil
+	}
+	*response = vMap
+	return nil
+}
+
 type ErrorResponse interface {
 	Message() string
+}
+
+// maxQuotedBodyLength bounds the text quotedBody puts into an error message.
+const maxQuotedBodyLength = 256
+
+// quotedBody renders an error body WithErrorResponse could not decode, as a
+// suffix for its message. Only a message is quoted: a record is where a
+// vendor states a user's login or email, whether it declares one or sends
+// one under a text type.
+func quotedBody(contentType string, body []byte) string {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return ""
+	}
+	message := quotableMessage(contentType, body)
+	if message == "" {
+		return fmt.Sprintf(". body omitted (%d bytes)", len(body))
+	}
+	return ". body: " + message
+}
+
+// quotableMessage is the message body states, as a single line of at most
+// maxQuotedBodyLength runes and the mark that says more follows. It is ""
+// when there is nothing to quote: body states a record, or markup, or
+// nothing at all.
+func quotableMessage(contentType string, body []byte) string {
+	if !quotableContentType(contentType) {
+		return ""
+	}
+	// Scan no more than a message can quote; n runes hold at most n*UTFMax
+	// bytes.
+	head, dropped := body, false
+	if len(head) > maxQuotedBodyLength*utf8.UTFMax {
+		head, dropped = head[:maxQuotedBodyLength*utf8.UTFMax], true
+		// The cut can land inside a rune. Drop the part of it that is left,
+		// so the quote states no replacement character.
+		for len(head) > 0 {
+			if r, size := utf8.DecodeLastRune(head); r != utf8.RuneError || size > 1 {
+				break
+			}
+			head = head[:len(head)-1]
+		}
+	}
+
+	prefix, markup := plainPrefix(strings.TrimSpace(strings.TrimPrefix(string(head), "\ufeff")))
+	message := oneLine(prefix)
+	if message == "" || jsonRecord.MatchString(message) || emailAddress.MatchString(message) {
+		return ""
+	}
+	// The mark states that the message goes on. The cap and the scan each
+	// drop message text; markup ends the message, so what follows it is not
+	// more of one.
+	if runes := []rune(message); len(runes) > maxQuotedBodyLength {
+		return string(runes[:maxQuotedBodyLength]) + "..."
+	}
+	if dropped {
+		// The same cut can halve an address, which emailAddress no longer
+		// matches. Markup ends the message, so what follows it is not more
+		// of one and takes no mark.
+		if strings.ContainsRune(message, '@') {
+			return ""
+		}
+		if !markup {
+			return message + "..."
+		}
+	}
+	return message
+}
+
+// quotableContentType reports whether contentType declares text a message is
+// written in. An absent type counts as one, since a vendor answering in plain
+// text often declares nothing. Every other type states a record, text/csv and
+// text/xml included.
+func quotableContentType(contentType string) bool {
+	normalized := strings.TrimSpace(strings.ToLower(contentType))
+	return normalized == "" ||
+		strings.HasPrefix(normalized, "text/plain") ||
+		strings.HasPrefix(normalized, "text/html")
+}
+
+// jsonRecord matches an object or an array that quotes a string or separates
+// two single-quoted ones, which is what a record does and a message does not,
+// and one that opens after a prefix such as an XSSI guard. "[ERROR] upstream:
+// timeout" and "[upstream] can't connect" match neither, however much
+// punctuation they hold.
+var jsonRecord = regexp.MustCompile(`^[{\[].*(?:"|'\s*[:,])|[{\[]\s*"`)
+
+// emailAddress matches an address down to a letters-only top-level domain,
+// so a version string with an '@' in it is not one.
+var emailAddress = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[A-Za-z]{2,}`)
+
+// plainPrefix is text up to the first markup tag, and whether a tag ended it.
+// A '<' that opens no tag, as in "quota must be < 5", is part of the message.
+func plainPrefix(text string) (string, bool) {
+	for i := range len(text) {
+		if text[i] != '<' {
+			continue
+		}
+		if i+1 < len(text) && opensTag(text[i+1]) {
+			return strings.TrimSpace(text[:i]), true
+		}
+	}
+	return text, false
+}
+
+func opensTag(c byte) bool {
+	switch {
+	case c == '!', c == '?', c == '/':
+		return true
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		return true
+	}
+	return false
+}
+
+// oneLine collapses the whitespace in text and drops what does not print, so
+// a body cannot add a line to the message.
+func oneLine(text string) string {
+	printable := strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return ' '
+	}, text)
+	return strings.Join(strings.Fields(printable), " ")
+}
+
+// requestLogFields identify the request a log line is about. These fields omit
+// the query string.
+func requestLogFields(req *http.Request) []zap.Field {
+	if req == nil {
+		return nil
+	}
+	if req.URL == nil {
+		return []zap.Field{zap.String("http.method", req.Method)}
+	}
+	return []zap.Field{
+		zap.String("http.method", req.Method),
+		zap.String("http.url_details.host", req.URL.Host),
+		zap.String("http.url_details.path", req.URL.Path),
+	}
+}
+
+// isSuccessStatusCode reports whether code is in the 2xx success class.
+// http.StatusOK (200) is the inclusive lower bound and
+// http.StatusMultipleChoices (300) the exclusive upper bound.
+func isSuccessStatusCode(code int) bool {
+	return code >= http.StatusOK && code < http.StatusMultipleChoices
 }
 
 // GrpcCodeFromHTTPStatus maps an HTTP status code to the appropriate gRPC status code.
@@ -266,7 +530,7 @@ func GrpcCodeFromHTTPStatus(httpStatus int) codes.Code {
 
 func WithErrorResponse(resource ErrorResponse) DoOption {
 	return func(resp *WrapperResponse) error {
-		if resp.StatusCode < 300 {
+		if resp.StatusCode < http.StatusMultipleChoices {
 			return nil
 		}
 
@@ -275,18 +539,16 @@ func WithErrorResponse(resource ErrorResponse) DoOption {
 		grpcCode := GrpcCodeFromHTTPStatus(resp.StatusCode)
 
 		if !IsJSONContentType(contentHeader) {
-			// to print the response, set the envvar BATON_DEBUG_PRINT_RESPONSE_BODY as non-empty, instead
 			return status.Errorf(grpcCode,
-				"unexpected content type for JSON error response: %s. status code: %d. body: %s",
-				contentHeader, resp.StatusCode, string(resp.Body))
+				"unexpected content type for JSON error response: %s. status code: %d%s",
+				contentHeader, resp.StatusCode, quotedBody(contentHeader, resp.Body))
 		}
 
 		// Decode the JSON response body into the ErrorResponse
 		if err := json.Unmarshal(resp.Body, &resource); err != nil {
-			// to print the response, set the envvar BATON_DEBUG_PRINT_RESPONSE_BODY as non-empty, instead
 			return status.Errorf(grpcCode,
-				"failed to unmarshal JSON error response: %v. status code: %d. body: %s",
-				err, resp.StatusCode, string(resp.Body))
+				"failed to unmarshal JSON error response: %v. status code: %d%s",
+				err, resp.StatusCode, quotedBody(contentHeader, resp.Body))
 		}
 
 		// Construct a more detailed error message
@@ -324,7 +586,7 @@ func WithResponse(response any) DoOption {
 			return WithXMLResponse(response)(resp)
 		}
 
-		return status.Error(codes.Unknown, "unsupported content type")
+		return decodeFailure(status.Error(codes.Unknown, "unsupported content type"))
 	}
 }
 
@@ -342,7 +604,7 @@ func WithGenericResponse(response *map[string]any) DoOption {
 			return nil
 		}
 
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 && len(resp.Body) == 0 {
+		if isSuccessStatusCode(resp.StatusCode) && len(resp.Body) == 0 {
 			return nil
 		}
 
@@ -368,26 +630,16 @@ func WithGenericResponse(response *map[string]any) DoOption {
 				// JSON response is literally `null`.
 				(*response) = map[string]any{"value": nil}
 			} else {
-				return status.Errorf(codes.Internal, "unsupported value type: %T", v)
+				return decodeFailure(status.Errorf(codes.Internal, "unsupported value type: %T", v))
 			}
 			return nil
 		}
 
 		if IsXMLContentType(resp.Header.Get(ContentType)) {
-			var xm xmlMap
-			err = WithXMLResponse(&xm)(resp)
-			if err != nil {
-				return err
-			}
-			if vMap, ok := xm.data.(map[string]any); ok {
-				*response = vMap
-			} else {
-				return status.Errorf(codes.Internal, "unsupported XML structure: %T", xm.data)
-			}
-			return nil
+			return decodeFailure(unmarshalXMLToMap(response, resp))
 		}
 
-		return status.Error(codes.Unknown, fmt.Sprintf("unsupported content type: %s", resp.Header.Get(ContentType)))
+		return decodeFailure(status.Error(codes.Unknown, fmt.Sprintf("unsupported content type: %s", resp.Header.Get(ContentType))))
 	}
 }
 
@@ -397,9 +649,7 @@ func WrapErrors(preferredCode codes.Code, statusMsg string, errs ...error) error
 	if len(errs) == 0 {
 		return st.Err()
 	}
-
-	allErrs := append([]error{st.Err()}, errs...)
-	return errors.Join(allErrs...)
+	return joinWithStatus(st, errs)
 }
 
 func WrapErrorsWithRateLimitInfo(preferredCode codes.Code, resp *http.Response, errs ...error) error {
@@ -414,9 +664,68 @@ func WrapErrorsWithRateLimitInfo(preferredCode codes.Code, resp *http.Response, 
 	if len(errs) == 0 {
 		return st.Err()
 	}
+	return joinWithStatus(st, errs)
+}
 
-	allErrs := append([]error{st.Err()}, errs...)
-	return errors.Join(allErrs...)
+// joinWithStatus joins errs under st. st is left off only when the first
+// status in the chain already states it: status.Code reads that one. A later
+// match does not count, or an earlier status of another code would win. A
+// non-2xx Do error passed back through WrapErrors would otherwise print its
+// status line twice.
+func joinWithStatus(st *status.Status, errs []error) error {
+	joined := errors.Join(errs...)
+	if statusStates(st, joined) {
+		return joined
+	}
+	return errors.Join(append([]error{st.Err()}, errs...)...)
+}
+
+// statusStates reports whether the status status.Code would read from err
+// already has st's code, message, and details.
+func statusStates(st *status.Status, err error) bool {
+	var carrier interface{ GRPCStatus() *status.Status }
+	if !errors.As(err, &carrier) {
+		return false
+	}
+	carried := carrier.GRPCStatus()
+	return carried.Code() == st.Code() && carried.Message() == st.Message() &&
+		detailsCover(carried.Details(), st.Details())
+}
+
+// detailsCover reports whether every detail in want is already in have.
+func detailsCover(have, want []any) bool {
+	for _, detail := range want {
+		wantMsg, ok := detail.(proto.Message)
+		if !ok || !hasDetail(have, wantMsg) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasDetail(have []any, want proto.Message) bool {
+	for _, detail := range have {
+		got, ok := detail.(proto.Message)
+		if ok && detailMatches(got, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// detailMatches compares details. A rate-limit detail matches on status,
+// limit, and remaining. ResetAt is time.Now plus a relative header, so two
+// reads of the same header are not proto.Equal.
+func detailMatches(got, want proto.Message) bool {
+	gotRL, gotOK := got.(*v2.RateLimitDescription)
+	wantRL, wantOK := want.(*v2.RateLimitDescription)
+	if gotOK || wantOK {
+		return gotOK && wantOK &&
+			gotRL.GetStatus() == wantRL.GetStatus() &&
+			gotRL.GetLimit() == wantRL.GetLimit() &&
+			gotRL.GetRemaining() == wantRL.GetRemaining()
+	}
+	return proto.Equal(got, want)
 }
 
 func (c *BaseHttpClient) recordCacheHit(ctx context.Context) {
@@ -448,7 +757,7 @@ func (c *BaseHttpClient) Do(req *http.Request, options ...DoOption) (*http.Respo
 	}
 
 	if req.Method == http.MethodGet && req.Header.Get("Cache-Control") != "no-cache" {
-		resp, err = c.baseHttpCache.Get(req)
+		resp, err = c.baseHttpCache.Get(req, c.cacheOptions...)
 		if err != nil {
 			return nil, err
 		}
@@ -462,8 +771,9 @@ func (c *BaseHttpClient) Do(req *http.Request, options ...DoOption) (*http.Respo
 	if resp == nil {
 		resp, err = c.HttpClient.Do(req) // #nosec G704 -- this HTTP wrapper intentionally supports arbitrary connector-defined endpoints.
 		if err != nil {
-			l.Error("base-http-client: HTTP error response", zap.Error(err))
-			return resp, wrapTransientNetworkError(err)
+			err = wrapRequestError(err)
+			l.Error("base-http-client: HTTP error response", append(requestLogFields(req), zap.Error(err))...)
+			return resp, err
 		}
 	}
 
@@ -473,7 +783,7 @@ func (c *BaseHttpClient) Do(req *http.Request, options ...DoOption) (*http.Respo
 		if len(body) > 0 {
 			resp.Body = io.NopCloser(bytes.NewBuffer(body))
 		}
-		return resp, wrapTransientNetworkError(err)
+		return resp, wrapRequestError(err)
 	}
 
 	// Replace resp.Body with a no-op closer so nobody has to worry about closing the reader.
@@ -502,11 +812,11 @@ func (c *BaseHttpClient) Do(req *http.Request, options ...DoOption) (*http.Respo
 	// Log response headers directly for certain errors
 	if resp.StatusCode >= 400 {
 		redactedHeaders := RedactSensitiveHeaders(resp.Header)
-		logFields := []zap.Field{
+		logFields := append(requestLogFields(req),
 			zap.Int("status_code", resp.StatusCode),
 			zap.String("status", resp.Status),
 			zap.Any("headers", redactedHeaders),
-		}
+		)
 		if resp.StatusCode >= 500 {
 			l.Error("base-http-client: HTTP error status", logFields...)
 		} else {
@@ -514,15 +824,15 @@ func (c *BaseHttpClient) Do(req *http.Request, options ...DoOption) (*http.Respo
 		}
 	}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !isSuccessStatusCode(resp.StatusCode) {
 		grpcCode := GrpcCodeFromHTTPStatus(resp.StatusCode)
-		return resp, WrapErrorsWithRateLimitInfo(grpcCode, resp, optErrs...)
+		return resp, WrapErrorsWithRateLimitInfo(grpcCode, resp, withoutDecodeErrors(optErrs)...)
 	}
 
 	if req.Method == http.MethodGet && resp.StatusCode == http.StatusOK {
-		cacheErr := c.baseHttpCache.Set(req, resp)
+		cacheErr := c.baseHttpCache.Set(req, resp, c.cacheOptions...)
 		if cacheErr != nil {
-			l.Warn("error setting cache", zap.String("url", req.URL.String()), zap.Error(cacheErr))
+			l.Warn("error setting cache", append(requestLogFields(req), zap.Error(cacheErr))...)
 		}
 	}
 

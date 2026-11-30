@@ -45,6 +45,9 @@ const (
 	ingestQualityReasonExpansionDropped
 	ingestQualityReasonRetainedInvalid
 	ingestQualityReasonUnknownPriorCheckpoint
+	// A connector invalidated an action's page token and the action
+	// restarted; rows from its earlier pages may no longer exist upstream.
+	ingestQualityReasonActionRestarted
 )
 
 func (s *ingestFilterStats) markKnown() {
@@ -183,7 +186,7 @@ func (s *syncer) filterFreshEntitlements(
 	ctx context.Context,
 	entitlements []*v2.Entitlement,
 ) ([]*v2.Entitlement, error) {
-	if s.syncType != connectorstore.SyncTypeFull || len(entitlements) == 0 {
+	if s.cfg.syncType != connectorstore.SyncTypeFull || len(entitlements) == 0 {
 		return entitlements, nil
 	}
 	out := make([]*v2.Entitlement, 0, len(entitlements))
@@ -233,6 +236,7 @@ func (s *syncer) filterGrantExpansionTypes(
 	ctx context.Context,
 	grant *v2.Grant,
 	annos annotations.Annotations,
+	stats *ingestFilterStats,
 ) (*v2.Grant, error) {
 	if grant == nil || hasExternalResourceMatch(annos) {
 		return grant, nil
@@ -256,7 +260,7 @@ func (s *syncer) filterGrantExpansionTypes(
 			filtered = append(filtered, resourceTypeID)
 			continue
 		}
-		s.ingestFilterStats.dropExpansionType()
+		stats.dropExpansionType()
 	}
 	if len(filtered) == len(expandable.GetResourceTypeIds()) {
 		return grant, nil
@@ -276,7 +280,7 @@ func (s *syncer) filterGrantExpansionTypes(
 		}
 		rewritten = append(rewritten, encoded)
 	} else {
-		s.ingestFilterStats.dropExpansion()
+		stats.dropExpansion()
 	}
 	filteredGrant := proto.Clone(grant).(*v2.Grant)
 	filteredGrant.SetAnnotations(rewritten)
@@ -284,7 +288,11 @@ func (s *syncer) filterGrantExpansionTypes(
 }
 
 func (s *syncer) filterFreshGrants(ctx context.Context, grants []*v2.Grant) ([]*v2.Grant, error) {
-	if s.syncType != connectorstore.SyncTypeFull || len(grants) == 0 {
+	return s.filterFreshGrantsWithStats(ctx, grants, &s.ingestFilterStats)
+}
+
+func (s *syncer) filterFreshGrantsWithStats(ctx context.Context, grants []*v2.Grant, stats *ingestFilterStats) ([]*v2.Grant, error) {
+	if s.cfg.syncType != connectorstore.SyncTypeFull || len(grants) == 0 {
 		return grants, nil
 	}
 	out := make([]*v2.Grant, 0, len(grants))
@@ -316,7 +324,7 @@ func (s *syncer) filterFreshGrants(ctx context.Context, grants []*v2.Grant) ([]*
 		// AppEntitlement, or binding is ever created — inserting the
 		// resource row alone does not resurrect the chain.
 		if !entitlementTypeExists {
-			s.ingestFilterStats.dropGrant()
+			stats.dropGrant()
 			continue
 		}
 
@@ -327,11 +335,11 @@ func (s *syncer) filterFreshGrants(ctx context.Context, grants []*v2.Grant) ([]*
 		// External match annotations own placeholder principals. This does
 		// not exempt the entitlement reference checked above.
 		if !principalTypeExists && !hasExternalResourceMatch(annos) {
-			s.ingestFilterStats.dropGrant()
+			stats.dropGrant()
 			continue
 		}
 
-		grant, err = s.filterGrantExpansionTypes(ctx, grant, annos)
+		grant, err = s.filterGrantExpansionTypes(ctx, grant, annos, stats)
 		if err != nil {
 			return nil, err
 		}
@@ -340,12 +348,8 @@ func (s *syncer) filterFreshGrants(ctx context.Context, grants []*v2.Grant) ([]*
 	return out, nil
 }
 
-// filterFreshGrantResource reports whether a grant-discovered resource
-// (InsertResourceGrants) references a scheduled resource type. Uplift skips
-// resources whose type is absent from the sync's resource types, so storing
-// them is dead data even though the resource row itself could be written.
-func (s *syncer) filterFreshGrantResource(ctx context.Context, resource *v2.Resource) (bool, error) {
-	if s.syncType != connectorstore.SyncTypeFull || resource.GetId() == nil {
+func (s *syncer) filterFreshGrantResourceWithStats(ctx context.Context, resource *v2.Resource, stats *ingestFilterStats) (bool, error) {
+	if s.cfg.syncType != connectorstore.SyncTypeFull || resource.GetId() == nil {
 		return true, nil
 	}
 	exists, err := s.scheduledResourceTypeExists(ctx, resource.GetId().GetResourceType())
@@ -353,7 +357,7 @@ func (s *syncer) filterFreshGrantResource(ctx context.Context, resource *v2.Reso
 		return false, err
 	}
 	if !exists {
-		s.ingestFilterStats.dropGrantResource()
+		stats.dropGrantResource()
 	}
 	return exists, nil
 }
