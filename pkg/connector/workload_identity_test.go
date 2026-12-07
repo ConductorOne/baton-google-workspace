@@ -601,3 +601,25 @@ func TestValidateAndMetadataReportMissingDelegation(t *testing.T) {
 	_, err := c.getDirectoryService(context.Background(), directoryAdmin.AdminDirectoryUserReadonlyScope)
 	require.True(t, isAuthorizationError(err), "syncers still see a skippable authorization error: %T %v", err, err)
 }
+
+// A 401 that is not a delegation refusal, such as invalid_client for a deleted
+// key or a disabled service account, must not send the admin to check
+// domain-wide delegation.
+func TestRequiredScopeErrorOnlyBlamesDelegationForDelegationRefusals(t *testing.T) {
+	fake := newFakeGoogle()
+	fake.tokenStatus, fake.tokenBody = http.StatusUnauthorized, `{"error":"invalid_client","error_description":"The OAuth client was disabled."}`
+	useFakeGoogle(t, fake)
+	c := &GoogleWorkspace{
+		customerID:         "C0123",
+		administratorEmail: testWIAdmin,
+		workloadIdentity:   newTestWorkloadIdentity(t, &countingTokenSource{token: testC1JWT}),
+		serviceCache:       map[string]any{},
+	}
+
+	_, err := c.Metadata(context.Background())
+	require.Error(t, err)
+	require.Equal(t, codes.Unauthenticated, status.Code(err), "%v", err)
+	require.Contains(t, err.Error(), "baton-google-workspace:")
+	require.NotContains(t, err.Error(), "domain-wide delegation")
+	require.Contains(t, err.Error(), "invalid_client")
+}

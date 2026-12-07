@@ -427,18 +427,29 @@ func (c *GoogleWorkspace) Asset(ctx context.Context, asset *v2.AssetRef) (string
 
 // requiredScopeError reports a refused token for a scope the connector cannot
 // run without. getService returns it as a bare authorization error so a
-// syncer can skip an optional scope, but for a required one it means the
-// service account's domain-wide delegation is missing or does not grant the
-// scope. Google answers both the same way, so the message names both.
+// syncer can skip an optional scope. For a required scope, unauthorized_client
+// or access_denied means the service account's domain-wide delegation is
+// missing or does not grant the scope (Google answers both the same way, so
+// the message names both). Any other refusal, such as invalid_client for a
+// deleted key or a disabled service account, is about the credential itself.
 func (c *GoogleWorkspace) requiredScopeError(err error, scope string) error {
-	if !isAuthorizationError(err) {
+	var ae *GoogleWorkspaceOAuthUnauthorizedError
+	if !errors.As(err, &ae) {
 		return err
 	}
-	return errors.Join(
-		status.Error(codes.PermissionDenied, fmt.Sprintf("baton-google-workspace: the service account could not act as %s: "+
-			"check its domain-wide delegation in the Google Admin console, and that it grants %s", c.administratorEmail, scope)),
-		err,
-	)
+	switch oauthErrorCode(ae.o) {
+	case "unauthorized_client", "access_denied":
+		return errors.Join(
+			status.Error(codes.PermissionDenied, fmt.Sprintf("baton-google-workspace: the service account could not act as %s: "+
+				"check its domain-wide delegation in the Google Admin console, and that it grants %s", c.administratorEmail, scope)),
+			err,
+		)
+	default:
+		return errors.Join(
+			status.Error(codes.Unauthenticated, "baton-google-workspace: Google rejected the service account's token request"),
+			err,
+		)
+	}
 }
 
 // isAuthorizationError returns true if the error is an authorization error that can be safely ignored
