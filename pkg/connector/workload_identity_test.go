@@ -570,3 +570,34 @@ func TestWorkloadIdentityReusesConductorOneToken(t *testing.T) {
 	require.Greater(t, len(fake.stsForms), 1, "STS refreshed more than once")
 	require.Equal(t, 1, subject.calls, "one ConductorOne JWT serves every refresh until it expires")
 }
+
+// QA deleted the domain-wide delegation entry and saw a bare, unprefixed 401
+// with code Unknown. Metadata and Validate need the domain scope, so a refused token there
+// is a delegation problem: prefixed and PermissionDenied, while getService
+// still returns the bare authorization error that lets syncers skip a scope.
+func TestValidateAndMetadataReportMissingDelegation(t *testing.T) {
+	fake := newFakeGoogle()
+	fake.tokenStatus, fake.tokenBody = http.StatusUnauthorized, `{"error":"unauthorized_client","error_description":"Client is unauthorized to retrieve access tokens using this method."}`
+	useFakeGoogle(t, fake)
+	c := &GoogleWorkspace{
+		customerID:         "C0123",
+		administratorEmail: testWIAdmin,
+		workloadIdentity:   newTestWorkloadIdentity(t, &countingTokenSource{token: testC1JWT}),
+		serviceCache:       map[string]any{},
+	}
+
+	for name, call := range map[string]func() error{
+		"Validate": func() error { _, err := c.Validate(context.Background()); return err },
+		"Metadata": func() error { _, err := c.Metadata(context.Background()); return err },
+	} {
+		err := call()
+		require.Error(t, err, name)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "%s: %v", name, err)
+		require.Contains(t, err.Error(), "baton-google-workspace:", name)
+		require.Contains(t, err.Error(), "domain-wide delegation", name)
+		require.Contains(t, err.Error(), "unauthorized_client", "%s: Google's own error stays in the message", name)
+	}
+
+	_, err := c.getDirectoryService(context.Background(), directoryAdmin.AdminDirectoryUserReadonlyScope)
+	require.True(t, isAuthorizationError(err), "syncers still see a skippable authorization error: %T %v", err, err)
+}

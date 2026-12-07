@@ -31,6 +31,7 @@ import (
 	groupssettings "google.golang.org/api/groupssettings/v1"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	gwclient "github.com/conductorone/baton-google-workspace/pkg/client"
@@ -320,7 +321,7 @@ func (c *GoogleWorkspace) Metadata(ctx context.Context) (*v2.ConnectorMetadata, 
 
 	domainService, err := c.getDirectoryService(ctx, directoryAdmin.AdminDirectoryDomainReadonlyScope)
 	if err != nil {
-		return nil, err
+		return nil, c.requiredScopeError(err, directoryAdmin.AdminDirectoryDomainReadonlyScope)
 	}
 	client := &gwclient.GoogleWorkspaceClient{DomainService: domainService}
 
@@ -395,7 +396,7 @@ func (c *GoogleWorkspace) Metadata(ctx context.Context) (*v2.ConnectorMetadata, 
 func (c *GoogleWorkspace) Validate(ctx context.Context) (annotations.Annotations, error) {
 	domainService, err := c.getDirectoryService(ctx, directoryAdmin.AdminDirectoryDomainReadonlyScope)
 	if err != nil {
-		return nil, err
+		return nil, c.requiredScopeError(err, directoryAdmin.AdminDirectoryDomainReadonlyScope)
 	}
 	client := &gwclient.GoogleWorkspaceClient{DomainService: domainService}
 
@@ -422,6 +423,22 @@ func (c *GoogleWorkspace) Validate(ctx context.Context) (annotations.Annotations
 
 func (c *GoogleWorkspace) Asset(ctx context.Context, asset *v2.AssetRef) (string, io.ReadCloser, error) {
 	return "", nil, nil
+}
+
+// requiredScopeError reports a refused token for a scope the connector cannot
+// run without. getService returns it as a bare authorization error so a
+// syncer can skip an optional scope, but for a required one it means the
+// service account's domain-wide delegation is missing or does not grant the
+// scope. Google answers both the same way, so the message names both.
+func (c *GoogleWorkspace) requiredScopeError(err error, scope string) error {
+	if !isAuthorizationError(err) {
+		return err
+	}
+	return errors.Join(
+		status.Error(codes.PermissionDenied, fmt.Sprintf("baton-google-workspace: the service account could not act as %s: "+
+			"check its domain-wide delegation in the Google Admin console, and that it grants %s", c.administratorEmail, scope)),
+		err,
+	)
 }
 
 // isAuthorizationError returns true if the error is an authorization error that can be safely ignored
