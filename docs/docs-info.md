@@ -12,6 +12,9 @@
    - **Create/Delete user accounts** — via Directory API `users.insert` and `users.delete`. New accounts are created with a generated random password.
    - **Grant/Revoke group membership** — via Directory API `members.insert` and `members.delete`.
    - **Grant/Revoke role assignment** — via Directory API `roleAssignments.insert` and `roleAssignments.delete`.
+     - Grant always creates a `CUSTOMER`-scoped (organization-wide) assignment. Google allows one per user and role and returns 409 on a second; the connector then returns the existing `CUSTOMER` assignment as the grant, with `GrantAlreadyExists`. Org-unit-scoped (`ORG_UNIT`) assignments don't block it.
+     - Revoke deletes the assignment named by the grant ID, and returns `GrantAlreadyRevoked` if Google reports it gone (404). When C1 sends no usable ID (empty, `sdkGrant.UnknownGrantId`, or a random KSUID; real IDs are int64), it looks up the user's direct assignments of the role: one assignment is deleted whatever its scope; with several, the `CUSTOMER` one is deleted; several `ORG_UNIT` assignments and no `CUSTOMER` one fail with `FailedPrecondition`.
+     - Sync emits one grant per assignment, but the c1z keeps one grant per (entitlement, principal), so a user holding a role at several scopes appears once, with one of the assignment IDs. Revoking it leaves the others in place and the next sync reports the role again. Org-unit scope is not modeled.
    - **Create/Delete groups** — creation via the `create_group` connector action (Directory API `groups.insert`); deletion via Directory API `groups.delete`.
 
    In addition, the connector ships a set of **connector actions** (custom operations invoked on demand from C1 automations):
