@@ -485,6 +485,30 @@ func (c *GoogleWorkspaceClient) ListRoleAssignments(ctx context.Context, custome
 	return resp, nil
 }
 
+// ListRoleAssignmentsForAssignee lists one page of role assignments of roleId held by
+// userKey (a user's or group's unique ID or email). Used by provisioning to resolve the
+// actual role-assignment IDs when the caller does not have one on file.
+func (c *GoogleWorkspaceClient) ListRoleAssignmentsForAssignee(ctx context.Context, customerId, roleId, userKey, pageToken string) (*directoryAdmin.RoleAssignments, error) {
+	// Prefer the read-write service: this runs on the provisioning path, where the
+	// read-write scope is already required and also covers reads.
+	svc := c.RoleProvisioningService
+	if svc == nil {
+		svc = c.RoleService
+	}
+	if svc == nil {
+		return nil, errServiceNotAvailable("role service")
+	}
+	r := svc.RoleAssignments.List(customerId).RoleId(roleId).UserKey(userKey).MaxResults(100)
+	if pageToken != "" {
+		r = r.PageToken(pageToken)
+	}
+	resp, err := r.Context(ctx).Do()
+	if err != nil {
+		return nil, wrapGoogleApiErrorWithContext(err, fmt.Sprintf("failed to list role assignments for role %s and assignee %s", roleId, userKey))
+	}
+	return resp, nil
+}
+
 // ---------------------------------------------------------------------------
 // Roles – write (requires RoleProvisioningService)
 // ---------------------------------------------------------------------------
