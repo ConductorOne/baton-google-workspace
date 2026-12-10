@@ -162,6 +162,10 @@ func scanUsersForEvents(
 	// users after the one that failed (which is already in retryQueue) for the next call.
 	processed := len(batch)
 	for i, u := range batch {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, nil, fmt.Errorf("google-workspace-connector: event feed lookup interrupted: %w", ctxErr)
+		}
+
 		if u.Retries >= maxUserLookupRetries {
 			// Failed too many times already: skip instead of retrying forever.
 			ctxzap.Extract(ctx).Debug("google-workspace-connector: user exceeded lookup retry limit for event feed, skipping",
@@ -171,6 +175,11 @@ func scanUsersForEvents(
 
 		userEvents, err := lookup(ctx, client, u)
 		if err != nil {
+			// A cancelled parent ctx fails every remaining lookup instantly, so return it instead
+			// of charging retries; the SDK then resumes from the last successful cursor.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, nil, fmt.Errorf("google-workspace-connector: event feed lookup interrupted: %w (lookup error: %w)", ctxErr, err)
+			}
 			// Track the failure and retry this user on the next call, regardless of whether
 			// quota turns out to be the cause: the cap must apply either way.
 			u.Retries++
