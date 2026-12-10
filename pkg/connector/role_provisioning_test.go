@@ -296,19 +296,15 @@ func TestRoleRevoke_RealGrantIDNotFound_ReportsAlreadyRevokedWithoutLookup(t *te
 }
 
 func TestRoleRevoke_LookupError_IsReturned(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeGoogleError(w, http.StatusInternalServerError)
-	}))
-	defer server.Close()
-	o := &roleResourceType{
-		resourceType: resourceTypeRole,
-		client:       &gwclient.GoogleWorkspaceClient{RoleProvisioningService: newTestDirectoryService(t, server.URL, server.Client())},
-		customerId:   testCustomerID,
-	}
+	api := newFakeRoleAssignmentAPI(userAssignment(501, "CUSTOMER"))
+	api.listStatus = http.StatusInternalServerError
+	o := newTestRoleResourceType(t, api)
 
 	annos, err := o.Revoke(context.Background(), testRoleGrant(sdkGrant.UnknownGrantId))
 	require.Error(t, err, "a failed lookup must not be reported as a successful revoke")
 	require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
+	require.Empty(t, api.deleted)
+	require.Equal(t, 1, api.listCalls)
 }
 
 func TestRoleGrant_New_ReturnsAssignmentID(t *testing.T) {
