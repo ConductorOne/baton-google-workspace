@@ -4,7 +4,7 @@
 
 `baton-google-workspace` is a connector for Google Workspace built using the [Baton SDK](https://github.com/conductorone/baton-sdk). It syncs users, groups, admin roles, and enterprise applications from the Google Admin SDK (Directory, Reports, Data Transfer), and supports provisioning for user accounts, group membership, and role assignments, plus a set of connector actions for user lifecycle and profile management.
 
-Check out [Baton](https://github.com/conductorone/baton) to learn more about the project in general.
+Check out [Baton](https://github.com/conductorone/baton-sdk) to learn more about the project in general.
 
 # Prerequisites
 
@@ -43,14 +43,12 @@ docker run --rm -v $(pwd):/out \
   -e BATON_DOMAIN="$DOMAIN" \
   -e BATON_CREDENTIALS_JSON_FILE_PATH="$CREDENTIALS_JSON_FILE_PATH" \
   public.ecr.aws/conductorone/baton-google-workspace:latest -f "/out/sync.c1z"
-
-docker run --rm -v $(pwd):/out ghcr.io/conductorone/baton:latest -f "/out/sync.c1z" resources
 ```
 
 ## source
 
 ```bash
-go install github.com/conductorone/baton/cmd/baton@main
+git clone --depth 1 https://github.com/ConductorOne/baton-sdk && (cd baton-sdk && go install ./cmd/baton)
 go install github.com/conductorone/baton-google-workspace/cmd/baton-google-workspace@main
 
 BATON_CUSTOMER_ID="$CUSTOMER_ID" \
