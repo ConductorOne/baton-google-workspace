@@ -36,6 +36,18 @@ For third-party OAuth apps, each app usage event comes from the user's most rece
 - The authorization's OAuth scopes, the event type (such as `authorize`), and the client type (such as `WEB` or `NATIVE_DESKTOP`).
 - The IP address the authorization came from, with its country, subdivision (state or province), and autonomous system number (ASN) when Google reports them.
 
+### Role assignments and organizational units
+
+In Google Workspace, a user can hold the same admin role more than once: once for the whole organization, and once for each organizational unit the role is limited to. C1 shows each role as a single **member** entitlement, so a user who holds a role at any scope appears once as a member of it, and C1 doesn't show which organizational units the role covers.
+
+- **Granting** a role from C1 assigns it for the whole organization. If the user already holds it for the whole organization, the grant succeeds without a change.
+- **Revoking** a role removes one assignment: the one C1 has on record from the grant or the last sync. If the user holds the role more than once, that record can point to an organizational-unit assignment. The user's other assignments of the role stay in place, and the next sync shows the user as a member of the role again.
+- If C1 has no record of which assignment to remove, the connector removes the user's whole-organization assignment, or their only assignment of the role, even if that one is limited to an organizational unit. If the user holds the role only through several organizational-unit assignments, the revoke fails with an error that lists them. Remove the intended assignment in the Google Admin console.
+
+C1 never creates organizational-unit assignments, but a revoke can remove one in the cases above.
+
+Roles a user holds through a group are managed through that group's membership, not by revoking the role from the user.
+
 ### Connector actions
 
 Connector actions are custom capabilities that extend C1 automations with app-specific operations. You can use connector actions in the [Perform connector action](/product/admin/automations-steps-reference#perform-connector-action) automation step.

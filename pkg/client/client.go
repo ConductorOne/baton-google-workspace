@@ -500,6 +500,25 @@ func (c *GoogleWorkspaceClient) InsertRoleAssignment(ctx context.Context, custom
 	return resp, nil
 }
 
+// ListRoleAssignmentsForUser lists the role assignments held by userKey. Google rejects
+// roleId and userKey in the same request (403 "The operation is not allowed"), so callers
+// filter by role themselves. It uses the provisioning service because Grant and Revoke
+// call it, and those only require the role-management scope.
+func (c *GoogleWorkspaceClient) ListRoleAssignmentsForUser(ctx context.Context, customerId, userKey, pageToken string) (*directoryAdmin.RoleAssignments, error) {
+	if c.RoleProvisioningService == nil {
+		return nil, errServiceNotAvailable("role provisioning service")
+	}
+	r := c.RoleProvisioningService.RoleAssignments.List(customerId).UserKey(userKey).MaxResults(100)
+	if pageToken != "" {
+		r = r.PageToken(pageToken)
+	}
+	resp, err := r.Context(ctx).Do()
+	if err != nil {
+		return nil, wrapGoogleApiErrorWithContext(err, fmt.Sprintf("failed to list role assignments for user %s", userKey))
+	}
+	return resp, nil
+}
+
 func (c *GoogleWorkspaceClient) DeleteRoleAssignment(ctx context.Context, customerId, assignmentId string) error {
 	if c.RoleProvisioningService == nil {
 		return errServiceNotAvailable("role provisioning service")

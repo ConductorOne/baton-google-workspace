@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"go.uber.org/zap"
 	"golang.org/x/oauth2"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -184,4 +186,10 @@ func applyStringGroupSetting(
 		result.NewValue = currentValue
 	}
 	return result
+}
+
+// isGoogleAPIStatus reports whether err carries a Google API error with the given HTTP status.
+func isGoogleAPIStatus(err error, code int) bool {
+	gerr := &googleapi.Error{}
+	return errors.As(err, &gerr) && gerr.Code == code
 }
