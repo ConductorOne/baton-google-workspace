@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -323,5 +324,198 @@ func TestUsageEventFeed_DedupesRepeatedClientIDsInTokens(t *testing.T) {
 	}
 	if len(events) != 1 {
 		t.Fatalf("expected exactly 1 event for the deduped app, got %d", len(events))
+	}
+}
+
+// TestScanUsersForEvents_RetriesFailingUserThenSkipsWithoutBlockingOthers pins the per-user
+// retry cap: a failing user is retried up to maxUserLookupRetries then skipped, without ever
+// returning an error (which would drop the cursor) or blocking the batch's other users.
+func TestScanUsersForEvents_RetriesFailingUserThenSkipsWithoutBlockingOthers(t *testing.T) {
+	const failingEmail = "user-2@example.com"
+	users := []*directoryAdmin.User{
+		{Id: "user-1", PrimaryEmail: "user-1@example.com"},
+		{Id: "user-2", PrimaryEmail: failingEmail},
+		{Id: "user-3", PrimaryEmail: "user-3@example.com"},
+	}
+	server := newDirectoryUsersOnlyServer(t, users, 10, func(string) *reportsAdmin.Activities {
+		return &reportsAdmin.Activities{}
+	})
+	defer server.Close()
+
+	dir := newTestDirectoryService(t, server.URL, server.Client())
+	rep := newReportsServiceForTest(t, server.URL, server.Client())
+	client := &gwclient.GoogleWorkspaceClient{UserService: dir, ReportService: rep}
+
+	lookupCalls := map[string]int{}
+	lookup := func(ctx context.Context, c *gwclient.GoogleWorkspaceClient, u pendingUser) ([]*v2.Event, error) {
+		lookupCalls[u.Email]++
+		if u.Email == failingEmail {
+			return nil, fmt.Errorf("simulated persistent lookup failure")
+		}
+		return []*v2.Event{{Id: u.Email}}, nil
+	}
+
+	var cursor string
+	var allEvents []*v2.Event
+	hasMore := true
+	iterations := 0
+	const maxIterations = 20
+	for hasMore {
+		iterations++
+		if iterations > maxIterations {
+			t.Fatalf("did not terminate after %d iterations (possible infinite loop)", maxIterations)
+		}
+		events, state, err := scanUsersForEvents(context.Background(), client, "customer", "", nil, &pagination.StreamToken{Cursor: cursor}, lookup)
+		if err != nil {
+			t.Fatalf("call %d: expected a nil error (per-user failures must not fail the whole call), got %v", iterations, err)
+		}
+		allEvents = append(allEvents, events...)
+		cursor = state.Cursor
+		hasMore = state.HasMore
+	}
+
+	if got := lookupCalls["user-1@example.com"]; got != 1 {
+		t.Fatalf("expected user-1 to be looked up exactly once, got %d", got)
+	}
+	if got := lookupCalls["user-3@example.com"]; got != 1 {
+		t.Fatalf("expected user-3 to be looked up exactly once, got %d", got)
+	}
+	if got := lookupCalls[failingEmail]; got != maxUserLookupRetries {
+		t.Fatalf("expected the failing user to be attempted exactly maxUserLookupRetries (%d) times before being skipped, got %d", maxUserLookupRetries, got)
+	}
+	if len(allEvents) != 2 {
+		t.Fatalf("expected events only from the 2 succeeding users, got %d", len(allEvents))
+	}
+}
+
+// pendingUsersCursor builds a cursor with users already queued, so scanUsersForEvents skips
+// the directory listing and goes straight to the lookup batch.
+func pendingUsersCursor(t *testing.T, users ...pendingUser) *pagination.StreamToken {
+	t.Helper()
+	token, err := (&userScanCursor{PendingUsers: users}).marshal()
+	if err != nil {
+		t.Fatalf("marshal cursor: %v", err)
+	}
+	return &pagination.StreamToken{Cursor: token}
+}
+
+func threePendingUsers() []pendingUser {
+	return []pendingUser{
+		{Email: "user-1@example.com", ID: "user-1"},
+		{Email: "user-2@example.com", ID: "user-2"},
+		{Email: "user-3@example.com", ID: "user-3"},
+	}
+}
+
+// TestScanUsersForEvents_ReturnsParentCancellationWithoutChargingRetries verifies that a parent
+// ctx cancelled mid-lookup is returned as an error with no stream state, and that the rest of
+// the batch is never looked up.
+func TestScanUsersForEvents_ReturnsParentCancellationWithoutChargingRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	lookupCalls := map[string]int{}
+	lookup := func(ctx context.Context, c *gwclient.GoogleWorkspaceClient, u pendingUser) ([]*v2.Event, error) {
+		lookupCalls[u.Email]++
+		if u.Email != "user-2@example.com" {
+			return nil, nil
+		}
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			cancel()
+		}()
+		<-ctx.Done()
+		return nil, fmt.Errorf("simulated lookup aborted: %w", ctx.Err())
+	}
+
+	events, state, err := scanUsersForEvents(ctx, &gwclient.GoogleWorkspaceClient{}, "customer", "", nil, pendingUsersCursor(t, threePendingUsers()...), lookup)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected an error wrapping context.Canceled, got %v", err)
+	}
+	if state != nil || events != nil {
+		t.Fatalf("expected nil events and stream state on cancellation, got events=%v state=%v", events, state)
+	}
+	if got := lookupCalls["user-3@example.com"]; got != 0 {
+		t.Fatalf("expected user-3 never to be looked up after cancellation, got %d calls", got)
+	}
+}
+
+// TestScanUsersForEvents_ReturnsParentDeadlineExceeded verifies that a parent ctx whose
+// deadline passes mid-batch is returned as an error instead of being charged as a retry.
+func TestScanUsersForEvents_ReturnsParentDeadlineExceeded(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+
+	lookupCalls := map[string]int{}
+	lookup := func(ctx context.Context, c *gwclient.GoogleWorkspaceClient, u pendingUser) ([]*v2.Event, error) {
+		lookupCalls[u.Email]++
+		<-ctx.Done()
+		return nil, fmt.Errorf("simulated lookup aborted: %w", ctx.Err())
+	}
+
+	_, state, err := scanUsersForEvents(ctx, &gwclient.GoogleWorkspaceClient{}, "customer", "", nil, pendingUsersCursor(t, threePendingUsers()...), lookup)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected an error wrapping context.DeadlineExceeded, got %v", err)
+	}
+	if state != nil {
+		t.Fatalf("expected nil stream state on deadline exceeded, got %v", state)
+	}
+	if len(lookupCalls) != 1 {
+		t.Fatalf("expected only the first user to be looked up, got %v", lookupCalls)
+	}
+}
+
+// TestScanUsersForEvents_HungLookupWithCancelledParentIsReturned verifies the decision is made on
+// the parent ctx rather than the error's shape: a hung-lookup error is still returned when the
+// parent ctx is cancelled.
+func TestScanUsersForEvents_HungLookupWithCancelledParentIsReturned(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	lookupCalls := map[string]int{}
+	lookup := func(ctx context.Context, c *gwclient.GoogleWorkspaceClient, u pendingUser) ([]*v2.Event, error) {
+		lookupCalls[u.Email]++
+		cancel()
+		return nil, fmt.Errorf("%w: %w", errHungLookup, context.DeadlineExceeded)
+	}
+
+	_, state, err := scanUsersForEvents(ctx, &gwclient.GoogleWorkspaceClient{}, "customer", "", nil, pendingUsersCursor(t, threePendingUsers()...), lookup)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected an error wrapping context.Canceled, got %v", err)
+	}
+	if !errors.Is(err, errHungLookup) {
+		t.Fatalf("expected the lookup error to be preserved, got %v", err)
+	}
+	if state != nil {
+		t.Fatalf("expected nil stream state on cancellation, got %v", state)
+	}
+	if len(lookupCalls) != 1 {
+		t.Fatalf("expected only the first user to be looked up, got %v", lookupCalls)
+	}
+}
+
+// TestScanUsersForEvents_ChildTimeoutWithLiveParentChargesRetry verifies that a lookup failing on
+// its own timeout while the parent ctx is alive keeps the existing retry behaviour.
+func TestScanUsersForEvents_ChildTimeoutWithLiveParentChargesRetry(t *testing.T) {
+	lookup := func(ctx context.Context, c *gwclient.GoogleWorkspaceClient, u pendingUser) ([]*v2.Event, error) {
+		if u.Email == "user-2@example.com" {
+			return nil, fmt.Errorf("%w: %w", errHungLookup, context.DeadlineExceeded)
+		}
+		return nil, nil
+	}
+
+	_, state, err := scanUsersForEvents(context.Background(), &gwclient.GoogleWorkspaceClient{}, "customer", "", nil, pendingUsersCursor(t, threePendingUsers()...), lookup)
+	if err != nil {
+		t.Fatalf("expected a nil error with a live parent ctx, got %v", err)
+	}
+	if state == nil || !state.HasMore {
+		t.Fatalf("expected the failing user to stay queued, got %v", state)
+	}
+	cursor, err := unmarshalUserScanCursor(&pagination.StreamToken{Cursor: state.Cursor})
+	if err != nil {
+		t.Fatalf("unmarshal cursor: %v", err)
+	}
+	if len(cursor.PendingUsers) != 1 || cursor.PendingUsers[0].Email != "user-2@example.com" || cursor.PendingUsers[0].Retries != 1 {
+		t.Fatalf("expected only user-2 queued with one retry charged, got %+v", cursor.PendingUsers)
 	}
 }
