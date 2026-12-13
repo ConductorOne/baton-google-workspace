@@ -90,6 +90,8 @@ func (o *roleResourceType) Entitlements(ctx context.Context, resource *v2.Resour
 	member.Description = fmt.Sprintf("Has the %s role in Google Workspace", resource.DisplayName)
 	member.Annotations = annos
 	member.DisplayName = fmt.Sprintf("%s Role Member", resource.DisplayName)
+	// One WithDuties call with all mappings; no mapping, no annotation.
+	sdkEntitlement.WithDuties(roleDutyMappingsFor(resource.DisplayName)...)(member)
 	return []*v2.Entitlement{member}, nil, nil
 }
 
