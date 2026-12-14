@@ -78,4 +78,32 @@ var (
 			),
 		),
 	}
+
+	// The organization, org unit and scoped role types are synced only with use-scoped-roles.
+	resourceTypeOrganization = &v2.ResourceType{
+		Id:          "organization",
+		DisplayName: "Organization",
+		Annotations: annotations.New(
+			&v2.SkipEntitlementsAndGrants{},
+			capabilityPermissions("admin.directory.user.readonly"),
+		),
+	}
+	resourceTypeOrgUnit = &v2.ResourceType{
+		Id:          "org_unit",
+		DisplayName: "Org Unit",
+		Annotations: annotations.New(
+			&v2.SkipEntitlementsAndGrants{},
+			capabilityPermissions("admin.directory.orgunit.readonly", "admin.directory.user.readonly"),
+		),
+	}
+	resourceTypeScopedRole = &v2.ResourceType{
+		Id:          "scoped_role",
+		DisplayName: "Scoped Role",
+		Traits:      []v2.ResourceType_Trait{v2.ResourceType_TRAIT_SCOPE_BINDING},
+		Annotations: annotations.New(capabilityPermissions(
+			"admin.directory.rolemanagement",
+			"admin.directory.orgunit.readonly",
+			"admin.directory.user.readonly",
+		)),
+	}
 )

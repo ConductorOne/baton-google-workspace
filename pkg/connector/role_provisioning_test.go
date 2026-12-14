@@ -38,6 +38,9 @@ type fakeRoleAssignmentAPI struct {
 	listMessage string
 	// listQueries records the roleId/userKey query of each list call.
 	listQueries []string
+	// customerOnlyRoles are rejected at org-unit scope with 412, like a role holding a
+	// privilege that can't be scoped to an org unit.
+	customerOnlyRoles map[int64]bool
 }
 
 func newFakeRoleAssignmentAPI(assignments ...*admin.RoleAssignment) *fakeRoleAssignmentAPI {
@@ -104,10 +107,14 @@ func (f *fakeRoleAssignmentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 	case r.Method == http.MethodPost && rest == "":
 		var in admin.RoleAssignment
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		// Like Google: only a second CUSTOMER-scoped assignment conflicts; org-unit
-		// assignments of the same role don't block one.
+		if in.ScopeType == "ORG_UNIT" && f.customerOnlyRoles[in.RoleId] {
+			writeGoogleError(w, http.StatusPreconditionFailed)
+			return
+		}
+		// Like Google: one assignment per user, role and scope. Assignments of the same role
+		// at other scopes don't block one.
 		for _, a := range f.assignments {
-			if a.RoleId == in.RoleId && a.AssignedTo == in.AssignedTo && a.ScopeType == "CUSTOMER" && in.ScopeType == "CUSTOMER" {
+			if a.RoleId == in.RoleId && a.AssignedTo == in.AssignedTo && a.ScopeType == in.ScopeType && a.OrgUnitId == in.OrgUnitId {
 				writeGoogleError(w, http.StatusConflict)
 				return
 			}

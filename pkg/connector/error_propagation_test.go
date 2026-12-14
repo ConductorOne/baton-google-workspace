@@ -57,7 +57,7 @@ func TestRoleGrantsPropagatesAPIErrors(t *testing.T) {
 		status := status
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			client := &gwclient.GoogleWorkspaceClient{RoleService: newStatusDirectoryService(t, status)}
-			r := roleBuilder(client, "customer")
+			r := roleBuilder(client, "customer", false)
 
 			grants, _, err := r.Grants(context.Background(), testRoleResource(), rs.SyncOpAttrs{})
 			if err == nil {
@@ -77,7 +77,7 @@ func TestRoleListPropagatesAPIErrors(t *testing.T) {
 		status := status
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			client := &gwclient.GoogleWorkspaceClient{RoleService: newStatusDirectoryService(t, status)}
-			r := roleBuilder(client, "customer")
+			r := roleBuilder(client, "customer", false)
 
 			resources, _, err := r.List(context.Background(), nil, rs.SyncOpAttrs{})
 			if err == nil {
