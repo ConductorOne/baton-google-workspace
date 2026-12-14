@@ -32,12 +32,10 @@ type fakeRoleAssignmentAPI struct {
 	assignments map[int64]*admin.RoleAssignment
 	nextID      int64
 	deleted     []string
-	listCalls   int
-	// forceConflict makes every insert return 409, to reach the Grant path where the lookup
-	// finds no CUSTOMER-scoped assignment.
-	forceConflict bool
 	// listStatus, when set, makes every list call fail with that HTTP status.
 	listStatus int
+	// listMessage, when set with listStatus, is the error message list calls return.
+	listMessage string
 	// listQueries records the roleId/userKey query of each list call.
 	listQueries []string
 }
@@ -51,10 +49,14 @@ func newFakeRoleAssignmentAPI(assignments ...*admin.RoleAssignment) *fakeRoleAss
 }
 
 func writeGoogleError(w http.ResponseWriter, code int) {
+	writeGoogleErrorMessage(w, code, http.StatusText(code))
+}
+
+func writeGoogleErrorMessage(w http.ResponseWriter, code int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]any{"code": code, "message": http.StatusText(code)},
+		"error": map[string]any{"code": code, "message": message},
 	})
 }
 
@@ -71,12 +73,15 @@ func (f *fakeRoleAssignmentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 
 	switch {
 	case r.Method == http.MethodGet && rest == "":
-		f.listCalls++
 		roleID := r.URL.Query().Get("roleId")
 		userKey := r.URL.Query().Get("userKey")
 		f.listQueries = append(f.listQueries, "roleId="+roleID+"&userKey="+userKey)
 		if f.listStatus != 0 {
-			writeGoogleError(w, f.listStatus)
+			msg := f.listMessage
+			if msg == "" {
+				msg = http.StatusText(f.listStatus)
+			}
+			writeGoogleErrorMessage(w, f.listStatus, msg)
 			return
 		}
 		if roleID != "" && userKey != "" {
@@ -99,10 +104,6 @@ func (f *fakeRoleAssignmentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 	case r.Method == http.MethodPost && rest == "":
 		var in admin.RoleAssignment
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		if f.forceConflict {
-			writeGoogleError(w, http.StatusConflict)
-			return
-		}
 		// Like Google: only a second CUSTOMER-scoped assignment conflicts; org-unit
 		// assignments of the same role don't block one.
 		for _, a := range f.assignments {
@@ -173,32 +174,37 @@ func testRoleGrant(id string) *v2.Grant {
 	return &v2.Grant{Id: id, Entitlement: testRoleEntitlement(), Principal: testUserPrincipal()}
 }
 
-// The placeholders C1 sends when it has no ConnectorGrantId on file: empty, the SDK sentinel,
-// and the random KSUID the direct connector-action path mints.
-var placeholderGrantIDs = map[string]string{
-	"empty":    "",
-	"sentinel": sdkGrant.UnknownGrantId,
-	"ksuid":    "3GVXXpn3Vgo9sCNkpYh8Xoot8hI",
+// The grant IDs Revoke can receive. It ignores all of them and goes by role and user: C1 may
+// have no ID on file (empty, the SDK sentinel, or the random KSUID the direct connector-action
+// path mints), or hold the ID of whichever assignment of the role was synced last, which can be
+// an org-unit one or one that no longer exists.
+var revokeGrantIDs = map[string]string{
+	"empty":                 "",
+	"sentinel":              sdkGrant.UnknownGrantId,
+	"ksuid":                 "3GVXXpn3Vgo9sCNkpYh8Xoot8hI",
+	"customer id":           "501",
+	"org-unit id":           "502",
+	"deleted assignment id": "999",
 }
 
-func TestRoleRevoke_PlaceholderGrantID_DeletesAssignmentFoundByRoleAndUser(t *testing.T) {
-	for name, grantID := range placeholderGrantIDs {
+func TestRoleRevoke_DeletesOnlyTheCustomerAssignment_WhateverTheGrantID(t *testing.T) {
+	for name, grantID := range revokeGrantIDs {
 		t.Run(name, func(t *testing.T) {
-			api := newFakeRoleAssignmentAPI(userAssignment(501, "CUSTOMER"))
+			api := newFakeRoleAssignmentAPI(userAssignment(501, "CUSTOMER"), userAssignment(502, "ORG_UNIT"))
 			o := newTestRoleResourceType(t, api)
 
 			annos, err := o.Revoke(context.Background(), testRoleGrant(grantID))
 			require.NoError(t, err)
 			require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}), "a revoke that deleted the assignment must not report it as already revoked")
 			require.Equal(t, []string{"501"}, api.deleted)
-			require.Empty(t, api.assignments)
+			require.Contains(t, api.assignments, int64(502), "org-unit assignments are not Revoke's to remove")
 			require.Equal(t, []string{"roleId=&userKey=" + testUserID}, api.listQueries)
 		})
 	}
 }
 
-func TestRoleRevoke_PlaceholderGrantID_NoAssignment_ReportsAlreadyRevoked(t *testing.T) {
-	for name, grantID := range placeholderGrantIDs {
+func TestRoleRevoke_NoAssignment_ReportsAlreadyRevoked(t *testing.T) {
+	for name, grantID := range revokeGrantIDs {
 		t.Run(name, func(t *testing.T) {
 			api := newFakeRoleAssignmentAPI()
 			o := newTestRoleResourceType(t, api)
@@ -211,42 +217,31 @@ func TestRoleRevoke_PlaceholderGrantID_NoAssignment_ReportsAlreadyRevoked(t *tes
 	}
 }
 
-func TestRoleRevoke_PlaceholderGrantID_SingleOrgUnitAssignment_IsDeleted(t *testing.T) {
-	api := newFakeRoleAssignmentAPI(userAssignment(502, "ORG_UNIT"))
-	o := newTestRoleResourceType(t, api)
+func TestRoleRevoke_OnlyOrgUnitAssignments_IsAnError(t *testing.T) {
+	cases := map[string][]*admin.RoleAssignment{
+		"one":     {userAssignment(502, "ORG_UNIT")},
+		"several": {userAssignment(502, "ORG_UNIT"), userAssignment(503, "ORG_UNIT")},
+	}
+	for name, assignments := range cases {
+		for idName, grantID := range map[string]string{"sentinel": sdkGrant.UnknownGrantId, "org-unit id": "502"} {
+			t.Run(name+"/"+idName, func(t *testing.T) {
+				api := newFakeRoleAssignmentAPI(assignments...)
+				o := newTestRoleResourceType(t, api)
 
-	annos, err := o.Revoke(context.Background(), testRoleGrant(sdkGrant.UnknownGrantId))
-	require.NoError(t, err)
-	require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
-	require.Equal(t, []string{"502"}, api.deleted)
+				annos, err := o.Revoke(context.Background(), testRoleGrant(grantID))
+				require.Error(t, err)
+				require.Equal(t, codes.FailedPrecondition, status.Code(err))
+				for _, a := range assignments {
+					require.Contains(t, err.Error(), strconv.FormatInt(a.RoleAssignmentId, 10)+" (ORG_UNIT)")
+				}
+				require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
+				require.Empty(t, api.deleted, "Revoke must not delete an org-unit assignment")
+			})
+		}
+	}
 }
 
-func TestRoleRevoke_PlaceholderGrantID_SeveralAssignments_DeletesOnlyCustomerScoped(t *testing.T) {
-	api := newFakeRoleAssignmentAPI(userAssignment(501, "CUSTOMER"), userAssignment(502, "ORG_UNIT"), userAssignment(503, "ORG_UNIT"))
-	o := newTestRoleResourceType(t, api)
-
-	annos, err := o.Revoke(context.Background(), testRoleGrant(sdkGrant.UnknownGrantId))
-	require.NoError(t, err)
-	require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
-	require.Equal(t, []string{"501"}, api.deleted)
-	require.Contains(t, api.assignments, int64(502))
-	require.Contains(t, api.assignments, int64(503))
-}
-
-func TestRoleRevoke_PlaceholderGrantID_SeveralOrgUnitAssignments_IsAnError(t *testing.T) {
-	api := newFakeRoleAssignmentAPI(userAssignment(502, "ORG_UNIT"), userAssignment(503, "ORG_UNIT"))
-	o := newTestRoleResourceType(t, api)
-
-	annos, err := o.Revoke(context.Background(), testRoleGrant(sdkGrant.UnknownGrantId))
-	require.Error(t, err)
-	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	require.Contains(t, err.Error(), "502 (ORG_UNIT)")
-	require.Contains(t, err.Error(), "503 (ORG_UNIT)")
-	require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
-	require.Empty(t, api.deleted, "an ambiguous revoke must not delete anything")
-}
-
-func TestRoleRevoke_PlaceholderGrantID_LeavesOtherRolesAlone(t *testing.T) {
+func TestRoleRevoke_LeavesOtherRolesAlone(t *testing.T) {
 	other := userAssignment(701, "CUSTOMER")
 	other.RoleId = 42
 	api := newFakeRoleAssignmentAPI(userAssignment(501, "CUSTOMER"), other)
@@ -258,41 +253,17 @@ func TestRoleRevoke_PlaceholderGrantID_LeavesOtherRolesAlone(t *testing.T) {
 	require.Contains(t, api.assignments, int64(701))
 }
 
-func TestRoleRevoke_PlaceholderGrantID_LeavesGroupAssignmentAlone(t *testing.T) {
+func TestRoleRevoke_LeavesGroupAssignmentAlone(t *testing.T) {
 	group := userAssignment(601, "CUSTOMER")
 	group.AssigneeType = "group"
 	api := newFakeRoleAssignmentAPI(group)
 	o := newTestRoleResourceType(t, api)
 
-	annos, err := o.Revoke(context.Background(), testRoleGrant(sdkGrant.UnknownGrantId))
+	annos, err := o.Revoke(context.Background(), testRoleGrant("601"))
 	require.NoError(t, err)
 	require.True(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
 	require.Empty(t, api.deleted)
 	require.Len(t, api.assignments, 1)
-}
-
-func TestRoleRevoke_RealGrantID_DeletesByIDWithoutLookup(t *testing.T) {
-	api := newFakeRoleAssignmentAPI(userAssignment(501, "CUSTOMER"))
-	o := newTestRoleResourceType(t, api)
-
-	annos, err := o.Revoke(context.Background(), testRoleGrant("501"))
-	require.NoError(t, err)
-	require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
-	require.Equal(t, []string{"501"}, api.deleted)
-	require.Zero(t, api.listCalls, "a real assignment ID must take the delete-by-ID path")
-}
-
-func TestRoleRevoke_RealGrantIDNotFound_ReportsAlreadyRevokedWithoutLookup(t *testing.T) {
-	// The recorded assignment 501 is gone. Another assignment of the role is not the target.
-	api := newFakeRoleAssignmentAPI(userAssignment(777, "ORG_UNIT"))
-	o := newTestRoleResourceType(t, api)
-
-	annos, err := o.Revoke(context.Background(), testRoleGrant("501"))
-	require.NoError(t, err)
-	require.True(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
-	require.Empty(t, api.deleted)
-	require.Zero(t, api.listCalls)
-	require.Contains(t, api.assignments, int64(777))
 }
 
 func TestRoleRevoke_LookupError_IsReturned(t *testing.T) {
@@ -300,11 +271,35 @@ func TestRoleRevoke_LookupError_IsReturned(t *testing.T) {
 	api.listStatus = http.StatusInternalServerError
 	o := newTestRoleResourceType(t, api)
 
-	annos, err := o.Revoke(context.Background(), testRoleGrant(sdkGrant.UnknownGrantId))
+	annos, err := o.Revoke(context.Background(), testRoleGrant("501"))
 	require.Error(t, err, "a failed lookup must not be reported as a successful revoke")
 	require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
 	require.Empty(t, api.deleted)
-	require.Equal(t, 1, api.listCalls)
+	require.Len(t, api.listQueries, 1)
+}
+
+func TestRoleRevoke_UnknownUserID_ReportsAlreadyRevoked(t *testing.T) {
+	// Google answers a lookup for a user ID it doesn't recognize with 400 "Invalid User Id".
+	api := newFakeRoleAssignmentAPI()
+	api.listStatus = http.StatusBadRequest
+	api.listMessage = "Invalid User Id"
+	o := newTestRoleResourceType(t, api)
+
+	annos, err := o.Revoke(context.Background(), testRoleGrant(sdkGrant.UnknownGrantId))
+	require.NoError(t, err)
+	require.True(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
+	require.Empty(t, api.deleted)
+}
+
+func TestRoleRevoke_OtherBadRequest_IsReturned(t *testing.T) {
+	api := newFakeRoleAssignmentAPI()
+	api.listStatus = http.StatusBadRequest
+	api.listMessage = "Invalid Input"
+	o := newTestRoleResourceType(t, api)
+
+	annos, err := o.Revoke(context.Background(), testRoleGrant(sdkGrant.UnknownGrantId))
+	require.Error(t, err, "only an unknown user ID may turn a failed lookup into success")
+	require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
 }
 
 func TestRoleGrant_New_ReturnsAssignmentID(t *testing.T) {
@@ -330,37 +325,14 @@ func TestRoleGrant_OnlyOrgUnitAssignments_CreatesCustomerAssignment(t *testing.T
 	require.Equal(t, "CUSTOMER", api.assignments[901].ScopeType)
 }
 
-func TestRoleGrant_ConflictWithoutCustomerAssignment_ReturnsNoGrant(t *testing.T) {
-	api := newFakeRoleAssignmentAPI(userAssignment(502, "ORG_UNIT"))
-	api.forceConflict = true
-	o := newTestRoleResourceType(t, api)
-
-	grants, annos, err := o.Grant(context.Background(), testUserPrincipal(), testRoleEntitlement())
-	require.NoError(t, err)
-	require.True(t, annos.Contains(&v2.GrantAlreadyExists{}))
-	require.Empty(t, grants, "an org-unit assignment is not the one Grant made and must not be recorded as its ID")
-}
-
-func TestRoleGrant_ConflictAndLookupFails_SucceedsWithoutGrant(t *testing.T) {
-	api := newFakeRoleAssignmentAPI(userAssignment(501, "CUSTOMER"))
-	api.listStatus = http.StatusInternalServerError
-	o := newTestRoleResourceType(t, api)
-
-	grants, annos, err := o.Grant(context.Background(), testUserPrincipal(), testRoleEntitlement())
-	require.NoError(t, err, "the user holds the role, so a failed ID lookup must not fail the grant")
-	require.True(t, annos.Contains(&v2.GrantAlreadyExists{}))
-	require.Empty(t, grants)
-	require.Equal(t, 1, api.listCalls)
-}
-
-func TestRoleGrant_AlreadyAssigned_ReturnsExistingAssignmentID(t *testing.T) {
+func TestRoleGrant_AlreadyAssigned_ReportsAlreadyExistsWithoutLookup(t *testing.T) {
 	api := newFakeRoleAssignmentAPI(userAssignment(502, "ORG_UNIT"), userAssignment(501, "CUSTOMER"))
 	o := newTestRoleResourceType(t, api)
 
 	grants, annos, err := o.Grant(context.Background(), testUserPrincipal(), testRoleEntitlement())
 	require.NoError(t, err)
 	require.True(t, annos.Contains(&v2.GrantAlreadyExists{}))
-	require.Len(t, grants, 1)
-	require.Equal(t, "501", grants[0].GetId(), "the customer-scope assignment is the one Grant would have created")
-	require.Equal(t, testUserID, grants[0].GetPrincipal().GetId().GetResource())
+	require.Empty(t, grants)
+	require.Empty(t, api.listQueries, "Revoke doesn't need the assignment ID, so Grant doesn't look it up")
+	require.Len(t, api.assignments, 2)
 }
