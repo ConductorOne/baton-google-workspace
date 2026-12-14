@@ -50,6 +50,9 @@ type Config struct {
 	Credentials []byte
 	// WorkloadIdentity authenticates without a stored key. When set, Credentials is not used.
 	WorkloadIdentity *WorkloadIdentityConfig
+	// UseScopedRoles syncs admin roles as scope bindings (organization, org unit and
+	// scoped role resources) in place of each role's member entitlement.
+	UseScopedRoles bool
 }
 
 type GoogleWorkspace struct {
@@ -58,6 +61,7 @@ type GoogleWorkspace struct {
 	administratorEmail string
 	credentials        []byte
 	workloadIdentity   *workloadIdentity // set instead of credentials on the workload identity auth method
+	useScopedRoles     bool
 	mtx                sync.Mutex
 	serviceCache       map[string]any
 
@@ -248,6 +252,7 @@ func New(ctx context.Context, config *cfg.GoogleWorkspace, opts *cli.ConnectorOp
 			CustomerID:         config.CustomerId,
 			AdministratorEmail: config.AdministratorEmail,
 			Domain:             config.Domain,
+			UseScopedRoles:     config.UseScopedRoles,
 			WorkloadIdentity: &WorkloadIdentityConfig{
 				SubjectTokenSource:  opts.TokenSource,
 				Provider:            config.WorkloadIdentityProvider,
@@ -275,6 +280,7 @@ func New(ctx context.Context, config *cfg.GoogleWorkspace, opts *cli.ConnectorOp
 		AdministratorEmail: config.AdministratorEmail,
 		Domain:             config.Domain,
 		Credentials:        credentialBytes,
+		UseScopedRoles:     config.UseScopedRoles,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -296,6 +302,7 @@ func NewConnector(ctx context.Context, config Config) (*GoogleWorkspace, error) 
 			workloadIdentity:   wi,
 			serviceCache:       map[string]any{},
 			domain:             config.Domain,
+			useScopedRoles:     config.UseScopedRoles,
 		}, nil
 	}
 
@@ -309,6 +316,7 @@ func NewConnector(ctx context.Context, config Config) (*GoogleWorkspace, error) 
 		credentials:        credential.CanonicalJSON(),
 		serviceCache:       map[string]any{},
 		domain:             config.Domain,
+		useScopedRoles:     config.UseScopedRoles,
 	}
 	return rv, nil
 }
@@ -507,6 +515,14 @@ func (c *GoogleWorkspace) newClient(ctx context.Context) (*gwclient.GoogleWorksp
 		return nil, err
 	}
 
+	if c.useScopedRoles {
+		// Requested only with use-scoped-roles, so other configurations need no new scope.
+		client.OrgUnitService, err = c.getDirectoryService(ctx, directoryAdmin.AdminDirectoryOrgunitReadonlyScope)
+		if err := recordServiceInit(l, err, directoryAdmin.AdminDirectoryOrgunitReadonlyScope, "scoped role synchronization", &skippedServices); err != nil {
+			return nil, err
+		}
+	}
+
 	client.UserService, err = c.getDirectoryService(ctx, directoryAdmin.AdminDirectoryUserReadonlyScope)
 	if err := recordServiceInit(l, err, directoryAdmin.AdminDirectoryUserReadonlyScope, "user resource synchronization", &skippedServices); err != nil {
 		return nil, err
@@ -590,6 +606,7 @@ var runtimeOAuthScopes = []string{
 	directoryAdmin.AdminDirectoryDomainReadonlyScope,
 	directoryAdmin.AdminDirectoryRolemanagementReadonlyScope,
 	directoryAdmin.AdminDirectoryRolemanagementScope,
+	directoryAdmin.AdminDirectoryOrgunitReadonlyScope, // only with use-scoped-roles
 	directoryAdmin.AdminDirectoryUserReadonlyScope,
 	directoryAdmin.AdminDirectoryUserScope,
 	directoryAdmin.AdminDirectoryUserSecurityScope,
@@ -618,6 +635,7 @@ var subsumedByBroaderScope = map[string]string{
 // (provisioning/actions/enrichment), which fails per-invocation instead.
 var syncGatingPurposes = map[string]bool{
 	"role resource synchronization":    true,
+	"scoped role synchronization":      true,
 	"user resource synchronization":    true,
 	"group resource synchronization":   true,
 	"group membership synchronization": true,
@@ -633,7 +651,11 @@ func (c *GoogleWorkspace) ResourceSyncers(ctx context.Context) []connectorbuilde
 	rs := []connectorbuilder.ResourceSyncerV2{}
 
 	if client.RoleService != nil {
-		rs = append(rs, roleBuilder(client, c.customerID))
+		rs = append(rs, roleBuilder(client, c.customerID, c.useScopedRoles))
+	}
+
+	if c.useScopedRoles {
+		rs = append(rs, c.scopedRoleSyncers(client)...)
 	}
 
 	if client.UserService != nil {
@@ -649,6 +671,37 @@ func (c *GoogleWorkspace) ResourceSyncers(ctx context.Context) []connectorbuilde
 	}
 
 	return rs
+}
+
+// scopedRoleSyncers returns the organization, org unit and scoped role syncers. Roles carry
+// no grants of their own with use-scoped-roles, so a missing scope fails these syncers rather
+// than leaving them out: an absent type would read as every role assignment being removed.
+func (c *GoogleWorkspace) scopedRoleSyncers(client *gwclient.GoogleWorkspaceClient) []connectorbuilder.ResourceSyncerV2 {
+	var missing []string
+	if client.RoleService == nil {
+		missing = append(missing, directoryAdmin.AdminDirectoryRolemanagementReadonlyScope)
+	}
+	if client.OrgUnitService == nil {
+		missing = append(missing, directoryAdmin.AdminDirectoryOrgunitReadonlyScope)
+	}
+	if client.UserService == nil {
+		missing = append(missing, directoryAdmin.AdminDirectoryUserReadonlyScope)
+	}
+	if len(missing) > 0 {
+		err := uhttp.WrapErrors(codes.PermissionDenied, fmt.Sprintf(
+			"google-workspace: use-scoped-roles needs these scopes in the domain-wide delegation of %s: %s",
+			c.administratorEmail, strings.Join(missing, ", ")))
+		return []connectorbuilder.ResourceSyncerV2{
+			&failedResourceSyncer{resourceType: resourceTypeOrganization, err: err},
+			&failedResourceSyncer{resourceType: resourceTypeOrgUnit, err: err},
+			&failedResourceSyncer{resourceType: resourceTypeScopedRole, err: err},
+		}
+	}
+	return []connectorbuilder.ResourceSyncerV2{
+		newOrganizationBuilder(client, c.customerID),
+		newOrgUnitBuilder(client, c.customerID),
+		newScopedRoleBuilder(client, c.customerID),
+	}
 }
 
 type failedResourceSyncer struct {
@@ -856,10 +909,13 @@ func (d *defaultCapabilitiesBuilder) Validate(_ context.Context) (annotations.An
 
 func (d *defaultCapabilitiesBuilder) ResourceSyncers(_ context.Context) []connectorbuilder.ResourceSyncerV2 {
 	return []connectorbuilder.ResourceSyncerV2{
-		roleBuilder(nil, ""),
+		roleBuilder(nil, "", false),
 		userBuilder(nil, "", ""),
 		groupBuilder(nil, "", ""),
 		newApplicationResource(nil, "", ""),
+		newOrganizationBuilder(nil, ""),
+		newOrgUnitBuilder(nil, ""),
+		newScopedRoleBuilder(nil, ""),
 	}
 }
 
