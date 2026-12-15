@@ -33,12 +33,11 @@ const (
 	testOrgUnitB       = "03phbbbb"
 )
 
-// fakeDirectoryAPI serves the directory endpoints scoped roles read, and hands role
+// fakeDirectoryAPI serves the directory endpoints role assignment bindings read, and hands role
 // assignments to fakeRoleAssignmentAPI.
 type fakeDirectoryAPI struct {
 	roles       *fakeRoleAssignmentAPI
 	rolePages   [][]*admin.Role
-	privileges  []*admin.Privilege
 	orgUnits    []*admin.OrgUnit
 	usersStatus int
 }
@@ -62,8 +61,6 @@ func (f *fakeDirectoryAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp.NextPageToken = strconv.Itoa(page + 1)
 		}
 		_ = json.NewEncoder(w).Encode(resp)
-	case path == customerPrefix+"/roles/ALL/privileges":
-		_ = json.NewEncoder(w).Encode(&admin.Privileges{Items: f.privileges})
 	case path == customerPrefix+"/orgunits":
 		if r.URL.Query().Get("type") != "ALL" {
 			writeGoogleError(w, http.StatusBadRequest)
@@ -89,12 +86,6 @@ func newFakeDirectoryAPI(assignments ...*admin.RoleAssignment) *fakeDirectoryAPI
 			{RoleId: customerOnlyRoleID, RoleName: "Groups Reader", RolePrivileges: []*admin.RoleRolePrivileges{{ServiceId: "svc", PrivilegeName: "GROUPS_RETRIEVE"}}},
 			{RoleId: superAdminRoleID, RoleName: "Super Admin", IsSuperAdminRole: true},
 		}},
-		privileges: []*admin.Privilege{
-			{ServiceId: "svc", PrivilegeName: "PARENT", IsOuScopable: true, ChildPrivileges: []*admin.Privilege{
-				{ServiceId: "svc", PrivilegeName: "USERS_RETRIEVE", IsOuScopable: true},
-			}},
-			{ServiceId: "svc", PrivilegeName: "GROUPS_RETRIEVE", IsOuScopable: false},
-		},
 		orgUnits: []*admin.OrgUnit{
 			{OrgUnitId: "id:" + testOrgUnitA, Name: "Sales", OrgUnitPath: "/Sales", ParentOrgUnitId: "id:03phroot", ParentOrgUnitPath: "/"},
 			{OrgUnitId: "id:" + testOrgUnitB, Name: "EMEA", OrgUnitPath: "/Sales/EMEA", ParentOrgUnitId: "id:" + testOrgUnitA, ParentOrgUnitPath: "/Sales"},
@@ -124,16 +115,16 @@ func scopedAssignment(id, roleID int64, assignee, assigneeType, orgUnitID string
 	return a
 }
 
-func scopedRoleResourceForTest(t *testing.T, id string) *v2.Resource {
+func roleAssignmentResourceForTest(t *testing.T, id string) *v2.Resource {
 	t.Helper()
-	r, err := rs.NewResource(id, resourceTypeScopedRole, id)
+	r, err := rs.NewResource(id, resourceTypeRoleAssignment, id)
 	require.NoError(t, err)
 	return r
 }
 
 func scopedEntitlement(t *testing.T, id string) *v2.Entitlement {
 	t.Helper()
-	return &v2.Entitlement{Id: "scoped_role:" + id + ":assigned", Resource: scopedRoleResourceForTest(t, id)}
+	return &v2.Entitlement{Id: "role_assignment:" + id + ":assigned", Resource: roleAssignmentResourceForTest(t, id)}
 }
 
 func scopedGrant(t *testing.T, id, grantID string) *v2.Grant {
@@ -141,7 +132,7 @@ func scopedGrant(t *testing.T, id, grantID string) *v2.Grant {
 	return &v2.Grant{Id: grantID, Entitlement: scopedEntitlement(t, id), Principal: testUserPrincipal()}
 }
 
-func listAll(t *testing.T, o *scopedRoleResourceType) [][]*v2.Resource {
+func listAll(t *testing.T, o *roleAssignmentResourceType) [][]*v2.Resource {
 	t.Helper()
 	var pages [][]*v2.Resource
 	token := ""
@@ -158,9 +149,9 @@ func listAll(t *testing.T, o *scopedRoleResourceType) [][]*v2.Resource {
 	return nil
 }
 
-func TestScopedRoleID_RoundTrip(t *testing.T) {
+func TestRoleAssignmentID_RoundTrip(t *testing.T) {
 	for _, s := range []roleScope{{roleID: "1001"}, {roleID: "1001", orgUnitID: testOrgUnitA}} {
-		got, err := parseScopedRoleID(s.resourceID())
+		got, err := parseRoleAssignmentID(s.resourceID())
 		require.NoError(t, err)
 		require.Equal(t, s, got)
 	}
@@ -168,26 +159,31 @@ func TestScopedRoleID_RoundTrip(t *testing.T) {
 	require.Equal(t, "1001:org_unit:"+testOrgUnitA, roleScope{roleID: "1001", orgUnitID: testOrgUnitA}.resourceID())
 
 	for _, bad := range []string{"", "1001", "1001:customer", "1001:org_unit", "1001:org_unit:", ":organization", "1001:organization:x"} {
-		_, err := parseScopedRoleID(bad)
+		_, err := parseRoleAssignmentID(bad)
 		require.Error(t, err, bad)
 		require.Equal(t, codes.InvalidArgument, status.Code(err), bad)
 	}
 }
 
-func TestScopedRoleList_BindsEveryRoleToOrganizationAndScopableRolesToOrgUnits(t *testing.T) {
-	o := newScopedRoleBuilder(newTestScopedClient(t, newFakeDirectoryAPI()), testCustomerID)
+func TestRoleAssignmentList_EmitsOnlyBindingsWithAssignments(t *testing.T) {
+	api := newFakeDirectoryAPI(
+		scopedAssignment(11, scopableRoleID, testUserID, "user", ""),
+		scopedAssignment(12, scopableRoleID, "222", "user", testOrgUnitB),
+		scopedAssignment(13, scopableRoleID, "grp1", "group", testOrgUnitB),
+		scopedAssignment(14, customerOnlyRoleID, "333", "user", ""),
+	)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 	pages := listAll(t, o)
 	require.Len(t, pages, 1)
 
+	var ids []string
 	byID := map[string]*v2.Resource{}
 	for _, r := range pages[0] {
+		ids = append(ids, r.GetId().GetResource())
 		byID[r.GetId().GetResource()] = r
 	}
-	require.ElementsMatch(t, []string{
-		"1001:organization", "1001:org_unit:" + testOrgUnitA, "1001:org_unit:" + testOrgUnitB,
-		"1002:organization",
-		"1003:organization",
-	}, keys(byID))
+	require.Equal(t, []string{"1001:organization", "1001:org_unit:" + testOrgUnitB, "1002:organization"}, ids,
+		"one binding per role and scope held, organization first; none for unheld scopes or the unassigned Super Admin")
 
 	org := byID["1001:organization"]
 	trait, err := rs.GetScopeBindingTrait(org)
@@ -204,36 +200,71 @@ func TestScopedRoleList_BindsEveryRoleToOrganizationAndScopableRolesToOrgUnits(t
 	require.Equal(t, "Help Desk (/Sales/EMEA)", ou.GetDisplayName())
 }
 
-func TestScopedRoleList_PagesAcrossRolePagesAndSplitsLargePagesBetweenRoles(t *testing.T) {
-	api := newFakeDirectoryAPI()
-	scopable := api.rolePages[0][0]
-	second := &admin.Role{RoleId: 1004, RoleName: "User Admin", RolePrivileges: scopable.RolePrivileges}
-	api.rolePages = [][]*admin.Role{{scopable, second}, {api.rolePages[0][1]}}
-	api.orgUnits = nil
-	for i := 0; i < scopedRolesPerPage; i++ {
-		api.orgUnits = append(api.orgUnits, &admin.OrgUnit{OrgUnitId: fmt.Sprintf("id:ou%d", i), OrgUnitPath: fmt.Sprintf("/ou%d", i), ParentOrgUnitPath: "/"})
+func TestRoleAssignmentList_CachesAssignmentsForGrants(t *testing.T) {
+	api := newFakeDirectoryAPI(
+		scopedAssignment(11, scopableRoleID, testUserID, "user", ""),
+		scopedAssignment(12, scopableRoleID, "222", "user", testOrgUnitA),
+	)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+	attrs := rs.SyncOpAttrs{Session: newFakeSessionStore()}
+	res, _, err := o.List(context.Background(), nil, attrs)
+	require.NoError(t, err)
+	require.Len(t, res, 2)
+	calls := len(api.roles.listQueries)
+
+	for _, r := range res {
+		grants, _, err := o.Grants(context.Background(), r, attrs)
+		require.NoError(t, err)
+		require.Len(t, grants, 1)
 	}
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	require.Equal(t, calls, len(api.roles.listQueries), "Grants must read the assignments List cached")
+}
+
+func TestRoleAssignmentList_OrgUnitMissingFromList_KeepsBinding(t *testing.T) {
+	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", "03phgone"))
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	require.NoError(t, err)
+	require.Len(t, res, 1)
+	require.Equal(t, "1001:org_unit:03phgone", res[0].GetId().GetResource())
+	require.Equal(t, "Help Desk (org unit 03phgone)", res[0].GetDisplayName())
+}
+
+func TestRoleAssignmentList_PagesAcrossRolePagesAndSplitsLargePagesBetweenRoles(t *testing.T) {
+	api := newFakeDirectoryAPI()
+	first := api.rolePages[0][0]
+	second := &admin.Role{RoleId: 1004, RoleName: "User Admin"}
+	api.rolePages = [][]*admin.Role{{first, second}, {api.rolePages[0][1]}}
+	var assignments []*admin.RoleAssignment
+	for i := 0; i < roleAssignmentsPerPage; i++ {
+		ou := fmt.Sprintf("ou%04d", i)
+		assignments = append(assignments,
+			scopedAssignment(int64(10000+i), first.RoleId, testUserID, "user", ou),
+			scopedAssignment(int64(20000+i), second.RoleId, testUserID, "user", ou))
+	}
+	assignments = append(assignments, scopedAssignment(30000, customerOnlyRoleID, testUserID, "user", ""))
+	api.roles = newFakeRoleAssignmentAPI(assignments...)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 	pages := listAll(t, o)
-	require.Len(t, pages, 3, "each scopable role fills a page; the second roles page is its own page")
-	require.Len(t, pages[0], scopedRolesPerPage+1)
-	require.Len(t, pages[1], scopedRolesPerPage+1)
+	require.Len(t, pages, 3, "each role with a full page of bindings fills a page; the second roles page is its own page")
+	require.Len(t, pages[0], roleAssignmentsPerPage)
+	require.Len(t, pages[1], roleAssignmentsPerPage)
 	require.Len(t, pages[2], 1)
-	require.Equal(t, "1001:organization", pages[0][0].GetId().GetResource())
-	require.Equal(t, "1004:organization", pages[1][0].GetId().GetResource())
+	require.Equal(t, "1001:org_unit:ou0000", pages[0][0].GetId().GetResource())
+	require.Equal(t, "1004:org_unit:ou0000", pages[1][0].GetId().GetResource())
 	require.Equal(t, "1002:organization", pages[2][0].GetId().GetResource())
 }
 
-func TestScopedRoleList_CustomerLookupError_IsReturned(t *testing.T) {
+func TestRoleAssignmentList_CustomerLookupError_IsReturned(t *testing.T) {
 	api := newFakeDirectoryAPI()
 	api.usersStatus = http.StatusInternalServerError
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 	_, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
 	require.Error(t, err)
 }
 
-func TestScopedRoleGrants_ReturnsAssignmentsAtTheBindingScopeOnly(t *testing.T) {
+func TestRoleAssignmentGrants_ReturnsAssignmentsAtTheBindingScopeOnly(t *testing.T) {
 	api := newFakeDirectoryAPI(
 		scopedAssignment(11, scopableRoleID, testUserID, "user", ""),
 		scopedAssignment(12, scopableRoleID, "222", "user", testOrgUnitA),
@@ -241,11 +272,11 @@ func TestScopedRoleGrants_ReturnsAssignmentsAtTheBindingScopeOnly(t *testing.T) 
 		scopedAssignment(14, scopableRoleID, testUserID, "user", testOrgUnitB),
 		scopedAssignment(15, customerOnlyRoleID, "333", "user", ""),
 	)
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 	ss := newFakeSessionStore()
 	attrs := rs.SyncOpAttrs{Session: ss}
 
-	grants, _, err := o.Grants(context.Background(), scopedRoleResourceForTest(t, "1001:org_unit:"+testOrgUnitA), attrs)
+	grants, _, err := o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001:org_unit:"+testOrgUnitA), attrs)
 	require.NoError(t, err)
 	require.Len(t, grants, 2)
 	byID := map[string]*v2.Grant{}
@@ -262,45 +293,45 @@ func TestScopedRoleGrants_ReturnsAssignmentsAtTheBindingScopeOnly(t *testing.T) 
 	require.True(t, found, "a group's assignment must expand to its members")
 	require.Equal(t, []string{"group:grp1:member"}, expandable.GetEntitlementIds())
 
-	grants, _, err = o.Grants(context.Background(), scopedRoleResourceForTest(t, "1001:organization"), attrs)
+	grants, _, err = o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001:organization"), attrs)
 	require.NoError(t, err)
 	require.Len(t, grants, 1)
 	require.Equal(t, "11", grants[0].GetId())
 
-	grants, _, err = o.Grants(context.Background(), scopedRoleResourceForTest(t, "1001:org_unit:03phnone"), attrs)
+	grants, _, err = o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001:org_unit:03phnone"), attrs)
 	require.NoError(t, err)
 	require.Empty(t, grants)
 
 	require.Equal(t, 1, len(api.roles.listQueries), "the role's bindings must share one listing through the session cache")
 
-	grants, _, err = o.Grants(context.Background(), scopedRoleResourceForTest(t, "1002:organization"), attrs)
+	grants, _, err = o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1002:organization"), attrs)
 	require.NoError(t, err)
 	require.Len(t, grants, 1)
 	require.Equal(t, 2, len(api.roles.listQueries))
 }
 
-func TestScopedRoleGrants_WithoutSession_ListsEachTime(t *testing.T) {
+func TestRoleAssignmentGrants_WithoutSession_ListsEachTime(t *testing.T) {
 	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 	for i := 0; i < 2; i++ {
-		grants, _, err := o.Grants(context.Background(), scopedRoleResourceForTest(t, "1001:organization"), rs.SyncOpAttrs{})
+		grants, _, err := o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001:organization"), rs.SyncOpAttrs{})
 		require.NoError(t, err)
 		require.Len(t, grants, 1)
 	}
 	require.Equal(t, 2, len(api.roles.listQueries))
 }
 
-func TestScopedRoleGrants_ListError_IsReturned(t *testing.T) {
+func TestRoleAssignmentGrants_ListError_IsReturned(t *testing.T) {
 	api := newFakeDirectoryAPI()
 	api.roles.listStatus = http.StatusNotFound
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
-	_, _, err := o.Grants(context.Background(), scopedRoleResourceForTest(t, "1001:organization"), rs.SyncOpAttrs{Session: newFakeSessionStore()})
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+	_, _, err := o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001:organization"), rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.Error(t, err, "an empty result would read as every assignment of the role being removed")
 }
 
-func TestScopedRoleGrant_OrgUnitScope_CreatesOrgUnitAssignment(t *testing.T) {
+func TestRoleAssignmentGrant_OrgUnitScope_CreatesOrgUnitAssignment(t *testing.T) {
 	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 	grants, annos, err := o.Grant(context.Background(), testUserPrincipal(), scopedEntitlement(t, "1001:org_unit:"+testOrgUnitA))
 	require.NoError(t, err)
@@ -314,9 +345,41 @@ func TestScopedRoleGrant_OrgUnitScope_CreatesOrgUnitAssignment(t *testing.T) {
 	require.Equal(t, testUserID, created.AssignedTo)
 }
 
-func TestScopedRoleGrant_OrganizationScope_CreatesCustomerAssignment(t *testing.T) {
+func TestRoleAssignmentGrant_ReadsRoleAndScopeFromTrait(t *testing.T) {
+	api := newFakeDirectoryAPI()
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+	// A binding C1 builds for a role and scope that was never synced: only the trait says
+	// what it is.
+	r, err := rs.NewScopeBindingResource("unsynced", resourceTypeRoleAssignment, "opaque-id",
+		[]rs.ScopeBindingTraitOption{
+			rs.WithRoleScopeRoleId(&v2.ResourceId{ResourceType: resourceTypeRole.Id, Resource: "1001"}),
+			rs.WithRoleScopeResourceId(&v2.ResourceId{ResourceType: resourceTypeOrgUnit.Id, Resource: "id:" + testOrgUnitA}),
+		})
+	require.NoError(t, err)
+
+	grants, _, err := o.Grant(context.Background(), testUserPrincipal(), &v2.Entitlement{Id: "role_assignment:opaque-id:assigned", Resource: r})
+	require.NoError(t, err)
+	require.Len(t, grants, 1)
+	created := api.roles.assignments[api.roles.nextID]
+	require.Equal(t, "ORG_UNIT", created.ScopeType)
+	require.Equal(t, testOrgUnitA, created.OrgUnitId)
+	require.Equal(t, scopableRoleID, created.RoleId)
+}
+
+func TestBindingScope_UnsupportedTraitScope_IsInvalidArgument(t *testing.T) {
+	r, err := rs.NewScopeBindingResource("x", resourceTypeRoleAssignment, "1001:organization",
+		[]rs.ScopeBindingTraitOption{
+			rs.WithRoleScopeRoleId(&v2.ResourceId{ResourceType: resourceTypeRole.Id, Resource: "1001"}),
+			rs.WithRoleScopeResourceId(&v2.ResourceId{ResourceType: resourceTypeGroup.Id, Resource: "grp1"}),
+		})
+	require.NoError(t, err)
+	_, err = bindingScope(r)
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "the trait wins over the ID, so a bad trait is not papered over")
+}
+
+func TestRoleAssignmentGrant_OrganizationScope_CreatesCustomerAssignment(t *testing.T) {
 	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", testOrgUnitA))
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 	grants, _, err := o.Grant(context.Background(), testUserPrincipal(), scopedEntitlement(t, "1001:organization"))
 	require.NoError(t, err)
@@ -326,13 +389,13 @@ func TestScopedRoleGrant_OrganizationScope_CreatesCustomerAssignment(t *testing.
 	require.Empty(t, created.OrgUnitId)
 }
 
-func TestScopedRoleGrant_AlreadyAssignedAtScope_ReturnsExistingAssignment(t *testing.T) {
+func TestRoleAssignmentGrant_AlreadyAssignedAtScope_ReturnsExistingAssignment(t *testing.T) {
 	api := newFakeDirectoryAPI(
 		scopedAssignment(11, scopableRoleID, testUserID, "user", ""),
 		scopedAssignment(12, scopableRoleID, testUserID, "user", testOrgUnitA),
 	)
 	api.roles.assignments[12].ExpirationDetails = &admin.ExpirationDetails{ExpireTime: "2030-01-01T00:00:00Z"}
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 	grants, annos, err := o.Grant(context.Background(), testUserPrincipal(), scopedEntitlement(t, "1001:org_unit:"+testOrgUnitA))
 	require.NoError(t, err)
@@ -342,10 +405,10 @@ func TestScopedRoleGrant_AlreadyAssignedAtScope_ReturnsExistingAssignment(t *tes
 	require.Len(t, api.roles.assignments, 2)
 }
 
-func TestScopedRoleGrant_CustomerOnlyRoleAtOrgUnit_IsFailedPrecondition(t *testing.T) {
+func TestRoleAssignmentGrant_CustomerOnlyRoleAtOrgUnit_IsFailedPrecondition(t *testing.T) {
 	api := newFakeDirectoryAPI()
 	api.roles.customerOnlyRoles = map[int64]bool{customerOnlyRoleID: true}
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 	_, _, err := o.Grant(context.Background(), testUserPrincipal(), scopedEntitlement(t, "1002:org_unit:"+testOrgUnitA))
 	require.Error(t, err)
@@ -353,16 +416,16 @@ func TestScopedRoleGrant_CustomerOnlyRoleAtOrgUnit_IsFailedPrecondition(t *testi
 	require.Contains(t, err.Error(), "whole organization")
 }
 
-func TestScopedRoleGrant_GroupPrincipal_IsInvalidArgument(t *testing.T) {
-	o := newScopedRoleBuilder(newTestScopedClient(t, newFakeDirectoryAPI()), testCustomerID)
+func TestRoleAssignmentGrant_GroupPrincipal_IsInvalidArgument(t *testing.T) {
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, newFakeDirectoryAPI()), testCustomerID)
 	group := &v2.Resource{Id: &v2.ResourceId{ResourceType: resourceTypeGroup.Id, Resource: "grp1"}}
 	_, _, err := o.Grant(context.Background(), group, scopedEntitlement(t, "1001:organization"))
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
-func TestScopedRoleRevoke_RealGrantID_DeletesByID(t *testing.T) {
+func TestRoleAssignmentRevoke_RealGrantID_DeletesByID(t *testing.T) {
 	api := newFakeDirectoryAPI(scopedAssignment(12, scopableRoleID, testUserID, "user", testOrgUnitA))
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 	annos, err := o.Revoke(context.Background(), scopedGrant(t, "1001:org_unit:"+testOrgUnitA, "12"))
 	require.NoError(t, err)
@@ -371,16 +434,16 @@ func TestScopedRoleRevoke_RealGrantID_DeletesByID(t *testing.T) {
 	require.Zero(t, len(api.roles.listQueries))
 }
 
-func TestScopedRoleRevoke_RealGrantIDNotFound_ReportsAlreadyRevoked(t *testing.T) {
+func TestRoleAssignmentRevoke_RealGrantIDNotFound_ReportsAlreadyRevoked(t *testing.T) {
 	api := newFakeDirectoryAPI()
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 	annos, err := o.Revoke(context.Background(), scopedGrant(t, "1001:organization", "12"))
 	require.NoError(t, err)
 	require.True(t, annos.Contains(&v2.GrantAlreadyRevoked{}))
 }
 
-func TestScopedRoleRevoke_PlaceholderGrantID_DeletesOnlyTheAssignmentAtTheScope(t *testing.T) {
+func TestRoleAssignmentRevoke_PlaceholderGrantID_DeletesOnlyTheAssignmentAtTheScope(t *testing.T) {
 	// C1 has no grant ID on file: empty, the SDK sentinel, or the KSUID the direct
 	// connector-action path mints.
 	placeholders := map[string]string{"empty": "", "sentinel": sdkGrant.UnknownGrantId, "ksuid": "3GVXXpn3Vgo9sCNkpYh8Xoot8hI"}
@@ -392,7 +455,7 @@ func TestScopedRoleRevoke_PlaceholderGrantID_DeletesOnlyTheAssignmentAtTheScope(
 				scopedAssignment(13, scopableRoleID, testUserID, "user", testOrgUnitB),
 				scopedAssignment(14, scopableRoleID, "grp1", "group", testOrgUnitA),
 			)
-			o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+			o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 			annos, err := o.Revoke(context.Background(), scopedGrant(t, "1001:org_unit:"+testOrgUnitA, grantID))
 			require.NoError(t, err)
@@ -402,9 +465,9 @@ func TestScopedRoleRevoke_PlaceholderGrantID_DeletesOnlyTheAssignmentAtTheScope(
 	}
 }
 
-func TestScopedRoleRevoke_PlaceholderGrantID_NoAssignmentAtScope_ReportsAlreadyRevoked(t *testing.T) {
+func TestRoleAssignmentRevoke_PlaceholderGrantID_NoAssignmentAtScope_ReportsAlreadyRevoked(t *testing.T) {
 	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
-	o := newScopedRoleBuilder(newTestScopedClient(t, api), testCustomerID)
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
 
 	annos, err := o.Revoke(context.Background(), scopedGrant(t, "1001:org_unit:"+testOrgUnitA, sdkGrant.UnknownGrantId))
 	require.NoError(t, err)
@@ -423,14 +486,6 @@ func TestOrgUnitList_StripsIDPrefixAndParentsTopLevelUnitsToOrganization(t *test
 	requireResourceID(t, &v2.ResourceId{ResourceType: "org_unit", Resource: testOrgUnitA}, res[1].GetParentResourceId())
 }
 
-func TestOrganizationList_UsesImmutableCustomerID(t *testing.T) {
-	o := newOrganizationBuilder(newTestScopedClient(t, newFakeDirectoryAPI()), testCustomerID)
-	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
-	require.NoError(t, err)
-	require.Len(t, res, 1)
-	require.Equal(t, testRealCustomerID, res[0].GetId().GetResource(), "not the configured alias %s", testCustomerID)
-}
-
 func TestRoleBuilder_ScopedRoles_HasNoMemberEntitlementOrGrants(t *testing.T) {
 	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
 	o := roleBuilder(newTestScopedClient(t, api), testCustomerID, true)
@@ -445,12 +500,12 @@ func TestRoleBuilder_ScopedRoles_HasNoMemberEntitlementOrGrants(t *testing.T) {
 	require.Zero(t, len(api.roles.listQueries))
 }
 
-func TestScopedRoleSyncers_MissingOrgUnitScope_FailInsteadOfDisappearing(t *testing.T) {
+func TestRoleAssignmentSyncers_MissingOrgUnitScope_FailInsteadOfDisappearing(t *testing.T) {
 	c := &GoogleWorkspace{customerID: testCustomerID, administratorEmail: "admin@example.com", useScopedRoles: true}
 	client := newTestScopedClient(t, newFakeDirectoryAPI())
 	client.OrgUnitService = nil
 
-	syncers := c.scopedRoleSyncers(client)
+	syncers := c.roleAssignmentSyncers(client)
 	require.Len(t, syncers, 3)
 	for _, s := range syncers {
 		_, _, err := s.List(context.Background(), nil, rs.SyncOpAttrs{})
@@ -463,12 +518,4 @@ func TestScopedRoleSyncers_MissingOrgUnitScope_FailInsteadOfDisappearing(t *test
 func requireResourceID(t *testing.T, want, got *v2.ResourceId) {
 	t.Helper()
 	require.True(t, proto.Equal(want, got), "want %v, got %v", want, got)
-}
-
-func keys[V any](m map[string]V) []string {
-	rv := make([]string, 0, len(m))
-	for k := range m {
-		rv = append(rv, k)
-	}
-	return rv
 }

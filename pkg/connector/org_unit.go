@@ -21,57 +21,6 @@ func bareOrgUnitID(id string) string {
 	return strings.TrimPrefix(id, orgUnitIDPrefix)
 }
 
-// organizationResourceType syncs one resource for the Google Workspace account (the
-// customer): the scope of CUSTOMER role assignments and the parent of the top-level org
-// units. Google stores an assignment on the root org unit as a CUSTOMER assignment, so the
-// root org unit has no resource of its own.
-type organizationResourceType struct {
-	client     *gwclient.GoogleWorkspaceClient
-	customerID string
-}
-
-func newOrganizationBuilder(client *gwclient.GoogleWorkspaceClient, customerID string) *organizationResourceType {
-	return &organizationResourceType{client: client, customerID: customerID}
-}
-
-func (o *organizationResourceType) ResourceType(_ context.Context) *v2.ResourceType {
-	return resourceTypeOrganization
-}
-
-func (o *organizationResourceType) List(ctx context.Context, _ *v2.ResourceId, _ rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	customerID, err := o.client.GetCustomerID(ctx, o.customerID)
-	if err != nil {
-		return nil, nil, err
-	}
-	r, err := organizationResource(customerID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return []*v2.Resource{r}, nil, nil
-}
-
-func (o *organizationResourceType) Entitlements(_ context.Context, _ *v2.Resource, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	return nil, nil, nil
-}
-
-func (o *organizationResourceType) Grants(_ context.Context, _ *v2.Resource, _ rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
-	return nil, nil, nil
-}
-
-// organizationResource builds the organization resource. Its ID is the immutable customer
-// ID, never an alias such as my_customer, so it stays the same if the configuration changes.
-func organizationResource(customerID string) (*v2.Resource, error) {
-	r, err := rs.NewResource("Organization", resourceTypeOrganization, customerID)
-	if err != nil {
-		return nil, fmt.Errorf("google-workspace: failed to create organization resource: %w", err)
-	}
-	return r, nil
-}
-
-func organizationResourceID(customerID string) *v2.ResourceId {
-	return &v2.ResourceId{ResourceType: resourceTypeOrganization.Id, Resource: customerID}
-}
-
 // orgUnitResourceType syncs the org units below the root.
 type orgUnitResourceType struct {
 	client     *gwclient.GoogleWorkspaceClient

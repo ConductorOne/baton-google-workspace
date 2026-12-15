@@ -51,7 +51,7 @@ type Config struct {
 	// WorkloadIdentity authenticates without a stored key. When set, Credentials is not used.
 	WorkloadIdentity *WorkloadIdentityConfig
 	// UseScopedRoles syncs admin roles as scope bindings (organization, org unit and
-	// scoped role resources) in place of each role's member entitlement.
+	// role assignment resources) in place of each role's member entitlement.
 	UseScopedRoles bool
 }
 
@@ -518,7 +518,7 @@ func (c *GoogleWorkspace) newClient(ctx context.Context) (*gwclient.GoogleWorksp
 	if c.useScopedRoles {
 		// Requested only with use-scoped-roles, so other configurations need no new scope.
 		client.OrgUnitService, err = c.getDirectoryService(ctx, directoryAdmin.AdminDirectoryOrgunitReadonlyScope)
-		if err := recordServiceInit(l, err, directoryAdmin.AdminDirectoryOrgunitReadonlyScope, "scoped role synchronization", &skippedServices); err != nil {
+		if err := recordServiceInit(l, err, directoryAdmin.AdminDirectoryOrgunitReadonlyScope, "role assignment synchronization", &skippedServices); err != nil {
 			return nil, err
 		}
 	}
@@ -635,7 +635,7 @@ var subsumedByBroaderScope = map[string]string{
 // (provisioning/actions/enrichment), which fails per-invocation instead.
 var syncGatingPurposes = map[string]bool{
 	"role resource synchronization":    true,
-	"scoped role synchronization":      true,
+	"role assignment synchronization":      true,
 	"user resource synchronization":    true,
 	"group resource synchronization":   true,
 	"group membership synchronization": true,
@@ -655,7 +655,7 @@ func (c *GoogleWorkspace) ResourceSyncers(ctx context.Context) []connectorbuilde
 	}
 
 	if c.useScopedRoles {
-		rs = append(rs, c.scopedRoleSyncers(client)...)
+		rs = append(rs, c.roleAssignmentSyncers(client)...)
 	}
 
 	if client.UserService != nil {
@@ -673,10 +673,10 @@ func (c *GoogleWorkspace) ResourceSyncers(ctx context.Context) []connectorbuilde
 	return rs
 }
 
-// scopedRoleSyncers returns the organization, org unit and scoped role syncers. Roles carry
+// roleAssignmentSyncers returns the organization, org unit and role assignment syncers. Roles carry
 // no grants of their own with use-scoped-roles, so a missing scope fails these syncers rather
 // than leaving them out: an absent type would read as every role assignment being removed.
-func (c *GoogleWorkspace) scopedRoleSyncers(client *gwclient.GoogleWorkspaceClient) []connectorbuilder.ResourceSyncerV2 {
+func (c *GoogleWorkspace) roleAssignmentSyncers(client *gwclient.GoogleWorkspaceClient) []connectorbuilder.ResourceSyncerV2 {
 	var missing []string
 	if client.RoleService == nil {
 		missing = append(missing, directoryAdmin.AdminDirectoryRolemanagementReadonlyScope)
@@ -694,13 +694,13 @@ func (c *GoogleWorkspace) scopedRoleSyncers(client *gwclient.GoogleWorkspaceClie
 		return []connectorbuilder.ResourceSyncerV2{
 			&failedResourceSyncer{resourceType: resourceTypeOrganization, err: err},
 			&failedResourceSyncer{resourceType: resourceTypeOrgUnit, err: err},
-			&failedResourceSyncer{resourceType: resourceTypeScopedRole, err: err},
+			&failedResourceSyncer{resourceType: resourceTypeRoleAssignment, err: err},
 		}
 	}
 	return []connectorbuilder.ResourceSyncerV2{
 		newOrganizationBuilder(client, c.customerID),
 		newOrgUnitBuilder(client, c.customerID),
-		newScopedRoleBuilder(client, c.customerID),
+		newRoleAssignmentBuilder(client, c.customerID),
 	}
 }
 
@@ -915,7 +915,7 @@ func (d *defaultCapabilitiesBuilder) ResourceSyncers(_ context.Context) []connec
 		newApplicationResource(nil, "", ""),
 		newOrganizationBuilder(nil, ""),
 		newOrgUnitBuilder(nil, ""),
-		newScopedRoleBuilder(nil, ""),
+		newRoleAssignmentBuilder(nil, ""),
 	}
 }
 

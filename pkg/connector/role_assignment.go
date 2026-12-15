@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -25,24 +26,24 @@ import (
 )
 
 const (
-	scopedRoleAssignedEntitlement = "assigned"
-	roleScopeOrgUnit              = "ORG_UNIT"
+	roleAssignmentAssignedEntitlement = "assigned"
+	roleScopeOrgUnit                  = "ORG_UNIT"
 
 	scopeKeyOrganization = "organization"
 	scopeKeyOrgUnit      = "org_unit"
 
-	// scopedRolesPerPage is a soft cap on the scoped roles one List call returns. A role's
+	// roleAssignmentsPerPage is a soft cap on the role assignment bindings one List call returns. A role's
 	// bindings are never split, so a page can go over it by one role's worth.
-	scopedRolesPerPage = 1000
+	roleAssignmentsPerPage = 1000
 )
 
 var (
-	// scopedRoleAssignmentsNamespace caches a role's assignments by binding resource ID for
+	// roleAssignmentCacheNamespace caches a role's assignments by binding resource ID for
 	// the rest of the sync, so the bindings of one role share a single listing.
-	scopedRoleAssignmentsNamespace = sessions.WithPrefix("scoped_role_assignments")
-	// scopedRoleLoadedNamespace marks the roles whose assignments are in the cache. A
+	roleAssignmentCacheNamespace = sessions.WithPrefix("role_assignment_cache")
+	// roleAssignmentLoadedNamespace marks the roles whose assignments are in the cache. A
 	// binding with no cache entry of a loaded role has no assignments.
-	scopedRoleLoadedNamespace = sessions.WithPrefix("scoped_role_loaded")
+	roleAssignmentLoadedNamespace = sessions.WithPrefix("role_assignment_loaded")
 )
 
 // roleScope identifies a scope binding: one role at one scope. An empty orgUnitID is the
@@ -52,7 +53,7 @@ type roleScope struct {
 	orgUnitID string
 }
 
-// resourceID is the scoped role's resource ID: <roleID>:organization or
+// resourceID is the role assignment binding's resource ID: <roleID>:organization or
 // <roleID>:org_unit:<orgUnitID>.
 func (s roleScope) resourceID() string {
 	if s.orgUnitID == "" {
@@ -61,7 +62,7 @@ func (s roleScope) resourceID() string {
 	return s.roleID + ":" + scopeKeyOrgUnit + ":" + s.orgUnitID
 }
 
-func parseScopedRoleID(id string) (roleScope, error) {
+func parseRoleAssignmentID(id string) (roleScope, error) {
 	parts := strings.Split(id, ":")
 	switch {
 	case len(parts) == 2 && parts[0] != "" && parts[1] == scopeKeyOrganization:
@@ -69,7 +70,30 @@ func parseScopedRoleID(id string) (roleScope, error) {
 	case len(parts) == 3 && parts[0] != "" && parts[1] == scopeKeyOrgUnit && parts[2] != "":
 		return roleScope{roleID: parts[0], orgUnitID: parts[2]}, nil
 	}
-	return roleScope{}, uhttp.WrapErrors(codes.InvalidArgument, fmt.Sprintf("google-workspace: invalid scoped role ID %q", id))
+	return roleScope{}, uhttp.WrapErrors(codes.InvalidArgument, fmt.Sprintf("google-workspace: invalid role assignment ID %q", id))
+}
+
+// bindingScope returns the role and scope a binding stands for. It reads the scope binding
+// trait, as the Azure connector does, so Grant works for any role and scope C1 sends, even
+// one with no binding synced yet; the resource ID is the fallback when the trait is absent.
+func bindingScope(r *v2.Resource) (roleScope, error) {
+	trait, err := rs.GetScopeBindingTrait(r)
+	if err != nil || trait == nil {
+		return parseRoleAssignmentID(r.GetId().GetResource())
+	}
+	roleID := trait.GetRoleId().GetResource()
+	if roleID == "" || trait.GetRoleId().GetResourceType() != resourceTypeRole.Id {
+		return roleScope{}, uhttp.WrapErrors(codes.InvalidArgument, fmt.Sprintf("google-workspace: role assignment %q has no admin role", r.GetId().GetResource()))
+	}
+	scope := trait.GetScopeResourceId()
+	switch {
+	case scope.GetResourceType() == resourceTypeOrganization.Id && scope.GetResource() != "":
+		return roleScope{roleID: roleID}, nil
+	case scope.GetResourceType() == resourceTypeOrgUnit.Id && scope.GetResource() != "":
+		return roleScope{roleID: roleID, orgUnitID: bareOrgUnitID(scope.GetResource())}, nil
+	}
+	return roleScope{}, uhttp.WrapErrors(codes.InvalidArgument, fmt.Sprintf("google-workspace: role assignment %q has an unsupported scope %s:%s",
+		r.GetId().GetResource(), scope.GetResourceType(), scope.GetResource()))
 }
 
 // scopeOf returns the scope of an assignment, and false for a scope type it doesn't know.
@@ -97,35 +121,35 @@ func (s roleScope) assignment(principalID string) (*admin.RoleAssignment, error)
 	return a, nil
 }
 
-// scopedRoleResourceType syncs admin roles as scope bindings: a resource per role and
-// scope, granted to the users and groups holding the role at that scope. Every role is
-// bound to the organization, and a role whose privileges can all be scoped to an org unit
-// is also bound to every org unit. Google rejects any other role at org-unit scope (412).
-type scopedRoleResourceType struct {
+// roleAssignmentResourceType syncs admin role assignments as scope bindings: a resource per
+// role and scope that at least one user or group holds the role at, granted to them. Like
+// the GCP and Azure connectors, it emits only bindings that exist: a role at a scope where
+// nobody holds it has no resource, and a binding goes away with its last assignment.
+type roleAssignmentResourceType struct {
 	client     *gwclient.GoogleWorkspaceClient
 	customerID string
 }
 
-func newScopedRoleBuilder(client *gwclient.GoogleWorkspaceClient, customerID string) *scopedRoleResourceType {
-	return &scopedRoleResourceType{client: client, customerID: customerID}
+func newRoleAssignmentBuilder(client *gwclient.GoogleWorkspaceClient, customerID string) *roleAssignmentResourceType {
+	return &roleAssignmentResourceType{client: client, customerID: customerID}
 }
 
-func (o *scopedRoleResourceType) ResourceType(_ context.Context) *v2.ResourceType {
-	return resourceTypeScopedRole
+func (o *roleAssignmentResourceType) ResourceType(_ context.Context) *v2.ResourceType {
+	return resourceTypeRoleAssignment
 }
 
-// scopedRolePage is the List page token: the roles page being read and the first role on
+// roleAssignmentPage is the List page token: the roles page being read and the first role on
 // it not yet returned.
-type scopedRolePage struct {
+type roleAssignmentPage struct {
 	RolesPageToken string `json:"t,omitempty"`
 	Offset         int    `json:"o,omitempty"`
 }
 
-func (o *scopedRoleResourceType) List(ctx context.Context, _ *v2.ResourceId, attrs rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	var page scopedRolePage
+func (o *roleAssignmentResourceType) List(ctx context.Context, _ *v2.ResourceId, attrs rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
+	var page roleAssignmentPage
 	if tok := attrs.PageToken.Token; tok != "" {
 		if err := json.Unmarshal([]byte(tok), &page); err != nil {
-			return nil, nil, fmt.Errorf("google-workspace: invalid scoped role page token: %w", err)
+			return nil, nil, fmt.Errorf("google-workspace: invalid role assignment page token: %w", err)
 		}
 	}
 
@@ -137,62 +161,97 @@ func (o *scopedRoleResourceType) List(ctx context.Context, _ *v2.ResourceId, att
 	if err != nil {
 		return nil, nil, err
 	}
-	scopable, err := o.orgUnitScopablePrivileges(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
 	ous, err := o.client.ListOrgUnits(ctx, o.customerID)
 	if err != nil {
 		return nil, nil, err
 	}
+	ouPaths := make(map[string]string, len(ous.OrganizationUnits))
+	for _, ou := range ous.OrganizationUnits {
+		if ou != nil && ou.OrgUnitId != "" {
+			ouPaths[bareOrgUnitID(ou.OrgUnitId)] = ou.OrgUnitPath
+		}
+	}
 
 	var rv []*v2.Resource
 	i := page.Offset
-	for ; i < len(roles.Items) && len(rv) < scopedRolesPerPage; i++ {
+	for ; i < len(roles.Items) && len(rv) < roleAssignmentsPerPage; i++ {
 		role := roles.Items[i]
 		if role == nil {
 			continue
 		}
-		r, err := scopedRoleResource(role, roleScope{roleID: strconv.FormatInt(role.RoleId, 10)}, organizationResourceID(customerID), "whole organization")
+		roleID := strconv.FormatInt(role.RoleId, 10)
+		byScope, err := o.loadRoleAssignments(ctx, attrs.Session, roleID)
 		if err != nil {
 			return nil, nil, err
 		}
-		rv = append(rv, r)
-		if !roleIsOrgUnitScopable(role, scopable) {
-			continue
+		bindings, err := roleAssignmentBindings(ctx, role, byScope, customerID, ouPaths)
+		if err != nil {
+			return nil, nil, err
 		}
-		for _, ou := range ous.OrganizationUnits {
-			if ou == nil || ou.OrgUnitId == "" {
-				continue
-			}
-			ouID := bareOrgUnitID(ou.OrgUnitId)
-			r, err := scopedRoleResource(role, roleScope{roleID: strconv.FormatInt(role.RoleId, 10), orgUnitID: ouID},
-				&v2.ResourceId{ResourceType: resourceTypeOrgUnit.Id, Resource: ouID}, ou.OrgUnitPath)
-			if err != nil {
-				return nil, nil, err
-			}
-			rv = append(rv, r)
-		}
+		rv = append(rv, bindings...)
 	}
 
-	next := scopedRolePage{RolesPageToken: page.RolesPageToken, Offset: i}
+	next := roleAssignmentPage{RolesPageToken: page.RolesPageToken, Offset: i}
 	if i >= len(roles.Items) {
 		if roles.NextPageToken == "" {
 			return rv, nil, nil
 		}
-		next = scopedRolePage{RolesPageToken: roles.NextPageToken}
+		next = roleAssignmentPage{RolesPageToken: roles.NextPageToken}
 	}
 	tok, err := json.Marshal(next)
 	if err != nil {
-		return nil, nil, fmt.Errorf("google-workspace: failed to build scoped role page token: %w", err)
+		return nil, nil, fmt.Errorf("google-workspace: failed to build role assignment page token: %w", err)
 	}
 	return rv, &rs.SyncOpResults{NextPageToken: string(tok)}, nil
 }
 
-func scopedRoleResource(role *admin.Role, scope roleScope, scopeResourceID *v2.ResourceId, scopeName string) (*v2.Resource, error) {
+// roleAssignmentBindings returns a binding for each scope the role is held at, in a stable
+// order: the organization first, then org units by ID.
+func roleAssignmentBindings(ctx context.Context, role *admin.Role, byScope map[string][]cachedAssignment, customerID string, ouPaths map[string]string) ([]*v2.Resource, error) {
+	roleID := strconv.FormatInt(role.RoleId, 10)
+	keys := make([]string, 0, len(byScope))
+	for k := range byScope {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var rv []*v2.Resource
+	for _, k := range keys {
+		scope, err := parseRoleAssignmentID(k)
+		if err != nil {
+			return nil, err
+		}
+		if scope.orgUnitID == "" {
+			r, err := roleAssignmentResource(role, scope, organizationResourceID(customerID), organizationScopeName)
+			if err != nil {
+				return nil, err
+			}
+			rv = append([]*v2.Resource{r}, rv...)
+			continue
+		}
+		name, ok := ouPaths[scope.orgUnitID]
+		if !ok {
+			// Not in the org unit listing, which was read after the assignments: most likely
+			// removed in between. Keep the binding so its grants aren't lost; the next sync
+			// settles it.
+			ctxzap.Extract(ctx).Debug("google-workspace: role assigned at an org unit missing from the org unit list",
+				zap.String("role_id", roleID), zap.String("org_unit_id", scope.orgUnitID))
+			name = "org unit " + scope.orgUnitID
+		}
+		r, err := roleAssignmentResource(role, scope,
+			&v2.ResourceId{ResourceType: resourceTypeOrgUnit.Id, Resource: scope.orgUnitID}, name)
+		if err != nil {
+			return nil, err
+		}
+		rv = append(rv, r)
+	}
+	return rv, nil
+}
+
+func roleAssignmentResource(role *admin.Role, scope roleScope, scopeResourceID *v2.ResourceId, scopeName string) (*v2.Resource, error) {
 	r, err := rs.NewScopeBindingResource(
 		fmt.Sprintf("%s (%s)", role.RoleName, scopeName),
-		resourceTypeScopedRole,
+		resourceTypeRoleAssignment,
 		scope.resourceID(),
 		[]rs.ScopeBindingTraitOption{
 			rs.WithRoleScopeRoleId(&v2.ResourceId{ResourceType: resourceTypeRole.Id, Resource: scope.roleID}),
@@ -201,58 +260,13 @@ func scopedRoleResource(role *admin.Role, scope roleScope, scopeResourceID *v2.R
 		rs.WithParentResourceID(scopeResourceID),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("google-workspace: failed to create scoped role resource %s: %w", scope.resourceID(), err)
+		return nil, fmt.Errorf("google-workspace: failed to create role assignment resource %s: %w", scope.resourceID(), err)
 	}
 	return r, nil
 }
 
-// orgUnitScopablePrivileges returns, for every privilege the customer's roles can hold
-// (keyed by service ID and name), whether it can be granted at org-unit scope.
-func (o *scopedRoleResourceType) orgUnitScopablePrivileges(ctx context.Context) (map[string]bool, error) {
-	privs, err := o.client.ListPrivileges(ctx, o.customerID)
-	if err != nil {
-		return nil, err
-	}
-	rv := map[string]bool{}
-	var walk func([]*admin.Privilege)
-	walk = func(ps []*admin.Privilege) {
-		for _, p := range ps {
-			if p == nil {
-				continue
-			}
-			rv[privilegeKey(p.ServiceId, p.PrivilegeName)] = p.IsOuScopable
-			walk(p.ChildPrivileges)
-		}
-	}
-	walk(privs.Items)
-	return rv, nil
-}
-
-func privilegeKey(serviceID, name string) string {
-	return serviceID + "/" + name
-}
-
-// roleIsOrgUnitScopable reports whether Google accepts the role at org-unit scope: every
-// privilege it holds must be org-unit scopable. Super Admin applies to the whole
-// organization only. A privilege missing from the privileges list counts as not scopable,
-// so no binding is offered that Google would reject.
-func roleIsOrgUnitScopable(role *admin.Role, scopable map[string]bool) bool {
-	if role.IsSuperAdminRole {
-		return false
-	}
-	for _, p := range role.RolePrivileges {
-		if p == nil {
-			continue
-		}
-		if !scopable[privilegeKey(p.ServiceId, p.PrivilegeName)] {
-			return false
-		}
-	}
-	return true
-}
-
-func (o *scopedRoleResourceType) Entitlements(_ context.Context, resource *v2.Resource, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
-	e := sdkEntitlement.NewAssignmentEntitlement(resource, scopedRoleAssignedEntitlement,
+func (o *roleAssignmentResourceType) Entitlements(_ context.Context, resource *v2.Resource, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
+	e := sdkEntitlement.NewAssignmentEntitlement(resource, roleAssignmentAssignedEntitlement,
 		sdkEntitlement.WithGrantableTo(resourceTypeUser, resourceTypeGroup),
 		sdkEntitlement.WithDisplayName(resource.GetDisplayName()),
 		sdkEntitlement.WithDescription(fmt.Sprintf("Assigned the %s admin role in Google Workspace", resource.GetDisplayName())),
@@ -267,8 +281,8 @@ type cachedAssignment struct {
 	AssigneeType string `json:"type,omitempty"`
 }
 
-func (o *scopedRoleResourceType) Grants(ctx context.Context, resource *v2.Resource, attrs rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
-	scope, err := parseScopedRoleID(resource.GetId().GetResource())
+func (o *roleAssignmentResourceType) Grants(ctx context.Context, resource *v2.Resource, attrs rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
+	scope, err := parseRoleAssignmentID(resource.GetId().GetResource())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -282,7 +296,7 @@ func (o *scopedRoleResourceType) Grants(ctx context.Context, resource *v2.Resour
 		if err != nil {
 			return nil, nil, err
 		}
-		g := sdkGrant.NewGrant(resource, scopedRoleAssignedEntitlement, principal, opts...)
+		g := sdkGrant.NewGrant(resource, roleAssignmentAssignedEntitlement, principal, opts...)
 		g.Id = strconv.FormatInt(a.ID, 10)
 		rv = append(rv, g)
 	}
@@ -308,16 +322,15 @@ func roleAssignmentPrincipal(assignedTo, assigneeType string) (*v2.ResourceId, [
 	return id, nil, nil
 }
 
-// assignmentsAt returns the assignments of the binding's role at its scope. The first
-// binding of a role lists all of the role's assignments and caches them by scope for the
-// rest of the sync. A session store that fails only costs the cache: the role is listed
-// again.
-func (o *scopedRoleResourceType) assignmentsAt(ctx context.Context, ss sessions.SessionStore, scope roleScope) ([]cachedAssignment, error) {
+// assignmentsAt returns the assignments of the binding's role at its scope. List lists each
+// role's assignments once and caches them by scope for the rest of the sync; without the
+// cache (a failing session store, or no session) the role is listed again.
+func (o *roleAssignmentResourceType) assignmentsAt(ctx context.Context, ss sessions.SessionStore, scope roleScope) ([]cachedAssignment, error) {
 	l := ctxzap.Extract(ctx)
 	if ss != nil {
-		_, loaded, err := session.GetJSON[bool](ctx, ss, scope.roleID, scopedRoleLoadedNamespace)
+		_, loaded, err := session.GetJSON[bool](ctx, ss, scope.roleID, roleAssignmentLoadedNamespace)
 		if err == nil && loaded {
-			got, _, err := session.GetJSON[[]cachedAssignment](ctx, ss, scope.resourceID(), scopedRoleAssignmentsNamespace)
+			got, _, err := session.GetJSON[[]cachedAssignment](ctx, ss, scope.resourceID(), roleAssignmentCacheNamespace)
 			if err == nil {
 				return got, nil
 			}
@@ -327,25 +340,35 @@ func (o *scopedRoleResourceType) assignmentsAt(ctx context.Context, ss sessions.
 		}
 	}
 
-	byScope, err := o.listRoleAssignmentsByScope(ctx, scope.roleID)
+	byScope, err := o.loadRoleAssignments(ctx, ss, scope.roleID)
 	if err != nil {
 		return nil, err
-	}
-	if ss != nil {
-		err := session.SetManyJSON(ctx, ss, byScope, scopedRoleAssignmentsNamespace)
-		if err == nil {
-			err = session.SetJSON(ctx, ss, scope.roleID, true, scopedRoleLoadedNamespace)
-		}
-		if err != nil {
-			l.Debug("google-workspace: caching role assignments failed", zap.String("role_id", scope.roleID), zap.Error(err))
-		}
 	}
 	return byScope[scope.resourceID()], nil
 }
 
+// loadRoleAssignments lists every assignment of the role, grouped by binding resource ID,
+// and caches them for Grants. A session store that fails only costs the cache.
+func (o *roleAssignmentResourceType) loadRoleAssignments(ctx context.Context, ss sessions.SessionStore, roleID string) (map[string][]cachedAssignment, error) {
+	byScope, err := o.listRoleAssignmentsByScope(ctx, roleID)
+	if err != nil {
+		return nil, err
+	}
+	if ss != nil {
+		err := session.SetManyJSON(ctx, ss, byScope, roleAssignmentCacheNamespace)
+		if err == nil {
+			err = session.SetJSON(ctx, ss, roleID, true, roleAssignmentLoadedNamespace)
+		}
+		if err != nil {
+			ctxzap.Extract(ctx).Debug("google-workspace: caching role assignments failed", zap.String("role_id", roleID), zap.Error(err))
+		}
+	}
+	return byScope, nil
+}
+
 // listRoleAssignmentsByScope lists every assignment of the role and groups them by binding
 // resource ID.
-func (o *scopedRoleResourceType) listRoleAssignmentsByScope(ctx context.Context, roleID string) (map[string][]cachedAssignment, error) {
+func (o *roleAssignmentResourceType) listRoleAssignmentsByScope(ctx context.Context, roleID string) (map[string][]cachedAssignment, error) {
 	l := ctxzap.Extract(ctx)
 	rv := map[string][]cachedAssignment{}
 	pageToken := ""
@@ -378,14 +401,14 @@ func (o *scopedRoleResourceType) listRoleAssignmentsByScope(ctx context.Context,
 	}
 }
 
-func (o *scopedRoleResourceType) Grant(ctx context.Context, principal *v2.Resource, entitlement *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
+func (o *roleAssignmentResourceType) Grant(ctx context.Context, principal *v2.Resource, entitlement *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	if o.client.RoleProvisioningService == nil {
 		return nil, nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf("unable to get service for scope %s", admin.AdminDirectoryRolemanagementScope))
 	}
 	if principal.GetId().GetResourceType() != resourceTypeUser.Id {
 		return nil, nil, uhttp.WrapErrors(codes.InvalidArgument, "user principal is required")
 	}
-	scope, err := parseScopedRoleID(entitlement.GetResource().GetId().GetResource())
+	scope, err := bindingScope(entitlement.GetResource())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -398,7 +421,7 @@ func (o *scopedRoleResourceType) Grant(ctx context.Context, principal *v2.Resour
 	created, err := o.client.InsertRoleAssignment(ctx, o.customerID, assignment)
 	switch {
 	case err == nil:
-		g := sdkGrant.NewGrant(entitlement.GetResource(), scopedRoleAssignedEntitlement, principal.GetId())
+		g := sdkGrant.NewGrant(entitlement.GetResource(), roleAssignmentAssignedEntitlement, principal.GetId())
 		g.Id = strconv.FormatInt(created.RoleAssignmentId, 10)
 		return []*v2.Grant{g}, nil, nil
 	case isGoogleAPIStatus(err, http.StatusPreconditionFailed):
@@ -417,7 +440,7 @@ func (o *scopedRoleResourceType) Grant(ctx context.Context, principal *v2.Resour
 	existing, lookupErr := o.directAssignmentAt(ctx, scope, userID)
 	if lookupErr != nil {
 		ctxzap.Extract(ctx).Warn("google-workspace: role already assigned but looking up the existing assignment failed",
-			zap.String("scoped_role_id", scope.resourceID()),
+			zap.String("role_assignment_resource_id", scope.resourceID()),
 			zap.String(argUserID, userID),
 			zap.Error(lookupErr))
 		return nil, annos, nil
@@ -428,24 +451,24 @@ func (o *scopedRoleResourceType) Grant(ctx context.Context, principal *v2.Resour
 	}
 	if existing.ExpirationDetails != nil && existing.ExpirationDetails.ExpireTime != "" {
 		ctxzap.Extract(ctx).Warn("google-workspace: user already holds the role at this scope through a time-limited assignment; it still expires",
-			zap.String("scoped_role_id", scope.resourceID()),
+			zap.String("role_assignment_resource_id", scope.resourceID()),
 			zap.String(argUserID, userID),
 			zap.Int64("role_assignment_id", existing.RoleAssignmentId),
 			zap.String("expire_time", existing.ExpirationDetails.ExpireTime))
 	}
-	g := sdkGrant.NewGrant(entitlement.GetResource(), scopedRoleAssignedEntitlement, principal.GetId())
+	g := sdkGrant.NewGrant(entitlement.GetResource(), roleAssignmentAssignedEntitlement, principal.GetId())
 	g.Id = strconv.FormatInt(existing.RoleAssignmentId, 10)
 	return []*v2.Grant{g}, annos, nil
 }
 
-func (o *scopedRoleResourceType) Revoke(ctx context.Context, grant *v2.Grant) (annotations.Annotations, error) {
+func (o *roleAssignmentResourceType) Revoke(ctx context.Context, grant *v2.Grant) (annotations.Annotations, error) {
 	if o.client.RoleProvisioningService == nil {
 		return nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf("unable to get service for scope %s", admin.AdminDirectoryRolemanagementScope))
 	}
 	if grant.GetPrincipal().GetId().GetResourceType() != resourceTypeUser.Id {
 		return nil, uhttp.WrapErrors(codes.InvalidArgument, "user principal is required")
 	}
-	scope, err := parseScopedRoleID(grant.GetEntitlement().GetResource().GetId().GetResource())
+	scope, err := bindingScope(grant.GetEntitlement().GetResource())
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +485,7 @@ func (o *scopedRoleResourceType) Revoke(ctx context.Context, grant *v2.Grant) (a
 		}
 		if existing == nil {
 			l.Debug("google-workspace: role assignment to revoke does not exist",
-				zap.String("scoped_role_id", scope.resourceID()),
+				zap.String("role_assignment_resource_id", scope.resourceID()),
 				zap.String(argUserID, userID))
 			return annotations.New(&v2.GrantAlreadyRevoked{}), nil
 		}
@@ -472,7 +495,7 @@ func (o *scopedRoleResourceType) Revoke(ctx context.Context, grant *v2.Grant) (a
 	if err := o.client.DeleteRoleAssignment(ctx, o.customerID, targetID); err != nil {
 		if isGoogleAPIStatus(err, http.StatusNotFound) {
 			l.Debug("google-workspace: role assignment to revoke does not exist",
-				zap.String("scoped_role_id", scope.resourceID()),
+				zap.String("role_assignment_resource_id", scope.resourceID()),
 				zap.String(argUserID, userID),
 				zap.String("role_assignment_id", targetID))
 			return annotations.New(&v2.GrantAlreadyRevoked{}), nil
@@ -484,7 +507,7 @@ func (o *scopedRoleResourceType) Revoke(ctx context.Context, grant *v2.Grant) (a
 
 // directAssignmentAt returns the user's direct assignment of the binding's role at its
 // scope, or nil when there is none.
-func (o *scopedRoleResourceType) directAssignmentAt(ctx context.Context, scope roleScope, userID string) (*admin.RoleAssignment, error) {
+func (o *roleAssignmentResourceType) directAssignmentAt(ctx context.Context, scope roleScope, userID string) (*admin.RoleAssignment, error) {
 	assignments, err := directUserRoleAssignments(ctx, o.client, o.customerID, scope.roleID, userID)
 	if err != nil {
 		return nil, err
