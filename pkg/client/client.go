@@ -488,19 +488,6 @@ func (c *GoogleWorkspaceClient) ListRoleAssignments(ctx context.Context, custome
 	return resp, nil
 }
 
-// ListPrivileges returns every privilege the customer's roles can hold. The API does not
-// paginate it.
-func (c *GoogleWorkspaceClient) ListPrivileges(ctx context.Context, customerId string) (*directoryAdmin.Privileges, error) {
-	if c.RoleService == nil {
-		return nil, errServiceNotAvailable("role service")
-	}
-	resp, err := c.RoleService.Privileges.List(customerId).Context(ctx).Do()
-	if err != nil {
-		return nil, wrapGoogleApiErrorWithContext(err, "failed to list privileges")
-	}
-	return resp, nil
-}
-
 // ---------------------------------------------------------------------------
 // Org units – read
 // ---------------------------------------------------------------------------
