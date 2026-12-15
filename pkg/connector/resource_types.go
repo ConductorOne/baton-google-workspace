@@ -79,7 +79,9 @@ var (
 		),
 	}
 
-	// The organization, org unit and scoped role types are synced only with use-scoped-roles.
+	// The organization, org unit and role assignment types are synced only with use-scoped-roles.
+	// The organization is the CUSTOMER scope and the root org unit (/); org_unit holds only the
+	// org units below it, as orgunits.list returns them.
 	resourceTypeOrganization = &v2.ResourceType{
 		Id:          "organization",
 		DisplayName: "Organization",
@@ -96,9 +98,9 @@ var (
 			capabilityPermissions("admin.directory.orgunit.readonly", "admin.directory.user.readonly"),
 		),
 	}
-	resourceTypeScopedRole = &v2.ResourceType{
-		Id:          "scoped_role",
-		DisplayName: "Scoped Role",
+	resourceTypeRoleAssignment = &v2.ResourceType{
+		Id:          "role_assignment",
+		DisplayName: "Role Assignment",
 		Traits:      []v2.ResourceType_Trait{v2.ResourceType_TRAIT_SCOPE_BINDING},
 		Annotations: annotations.New(capabilityPermissions(
 			"admin.directory.rolemanagement",

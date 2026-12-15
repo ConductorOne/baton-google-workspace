@@ -209,8 +209,8 @@
     },
     {
       "resourceType": {
-        "id": "scoped_role",
-        "displayName": "Scoped Role",
+        "id": "role_assignment",
+        "displayName": "Role Assignment",
         "traits": [
           "TRAIT_SCOPE_BINDING"
         ],
