@@ -635,7 +635,7 @@ var subsumedByBroaderScope = map[string]string{
 // (provisioning/actions/enrichment), which fails per-invocation instead.
 var syncGatingPurposes = map[string]bool{
 	"role resource synchronization":    true,
-	"role assignment synchronization":      true,
+	"role assignment synchronization":  true,
 	"user resource synchronization":    true,
 	"group resource synchronization":   true,
 	"group membership synchronization": true,

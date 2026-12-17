@@ -524,7 +524,7 @@ func (c *GoogleWorkspaceClient) GetCustomerID(ctx context.Context, customerId st
 			return u.CustomerId, nil
 		}
 	}
-	return "", fmt.Errorf("google-workspace: no user returned a customer ID for customer %s", customerId)
+	return "", fmt.Errorf("no user returned a customer ID for customer %s", customerId)
 }
 
 // ---------------------------------------------------------------------------

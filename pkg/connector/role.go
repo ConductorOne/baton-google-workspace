@@ -35,7 +35,7 @@ type roleResourceType struct {
 	resourceType *v2.ResourceType
 	client       *gwclient.GoogleWorkspaceClient
 	customerId   string
-	// scopedRoles is set by use-scoped-roles: assignments are synced on scoped_role
+	// scopedRoles is set by use-scoped-roles: assignments are synced on role_assignment
 	// resources, and a role has no member entitlement or grants of its own.
 	scopedRoles bool
 }

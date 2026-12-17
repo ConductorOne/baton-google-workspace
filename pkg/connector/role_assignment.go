@@ -74,8 +74,8 @@ func parseRoleAssignmentID(id string) (roleScope, error) {
 }
 
 // bindingScope returns the role and scope a binding stands for. It reads the scope binding
-// trait, as the Azure connector does, so Grant works for any role and scope C1 sends, even
-// one with no binding synced yet; the resource ID is the fallback when the trait is absent.
+// trait, as the Azure connector does, and falls back to the resource ID when the trait is
+// absent.
 func bindingScope(r *v2.Resource) (roleScope, error) {
 	trait, err := rs.GetScopeBindingTrait(r)
 	if err != nil || trait == nil {
@@ -231,10 +231,10 @@ func roleAssignmentBindings(ctx context.Context, role *admin.Role, byScope map[s
 		}
 		name, ok := ouPaths[scope.orgUnitID]
 		if !ok {
-			// Not in the org unit listing, which was read after the assignments: most likely
-			// removed in between. Keep the binding so its grants aren't lost; the next sync
-			// settles it.
-			ctxzap.Extract(ctx).Debug("google-workspace: role assigned at an org unit missing from the org unit list",
+			// Not in the org unit listing, which was read before the assignments: most likely
+			// created in between. Keep the binding so its grants aren't lost; the next sync
+			// emits the org unit.
+			ctxzap.Extract(ctx).Warn("google-workspace: role assigned at an org unit missing from the org unit list",
 				zap.String("role_id", roleID), zap.String("org_unit_id", scope.orgUnitID))
 			name = "org unit " + scope.orgUnitID
 		}
@@ -258,6 +258,8 @@ func roleAssignmentResource(role *admin.Role, scope roleScope, scopeResourceID *
 			rs.WithRoleScopeResourceId(scopeResourceID),
 		},
 		rs.WithParentResourceID(scopeResourceID),
+		// The role's profile, so the binding's entitlement can carry the role's duties.
+		rs.WithResourceProfile(roleProfile(role)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("google-workspace: failed to create role assignment resource %s: %w", scope.resourceID(), err)
@@ -271,6 +273,12 @@ func (o *roleAssignmentResourceType) Entitlements(_ context.Context, resource *v
 		sdkEntitlement.WithDisplayName(resource.GetDisplayName()),
 		sdkEntitlement.WithDescription(fmt.Sprintf("Assigned the %s admin role in Google Workspace", resource.GetDisplayName())),
 	)
+	// Only directory-verified system roles carry prebuilt role duties, as on the role's member
+	// entitlement.
+	fields := resource.GetProfile().GetFields()
+	if fields[roleProfileIsSystemRole].GetBoolValue() {
+		sdkEntitlement.WithDuties(roleDutyMappingsFor(fields["role_name"].GetStringValue())...)(e)
+	}
 	return []*v2.Entitlement{e}, nil, nil
 }
 
@@ -403,10 +411,10 @@ func (o *roleAssignmentResourceType) listRoleAssignmentsByScope(ctx context.Cont
 
 func (o *roleAssignmentResourceType) Grant(ctx context.Context, principal *v2.Resource, entitlement *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	if o.client.RoleProvisioningService == nil {
-		return nil, nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf("unable to get service for scope %s", admin.AdminDirectoryRolemanagementScope))
+		return nil, nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf("google-workspace: unable to get service for scope %s", admin.AdminDirectoryRolemanagementScope))
 	}
 	if principal.GetId().GetResourceType() != resourceTypeUser.Id {
-		return nil, nil, uhttp.WrapErrors(codes.InvalidArgument, "user principal is required")
+		return nil, nil, uhttp.WrapErrors(codes.InvalidArgument, "google-workspace: user principal is required")
 	}
 	scope, err := bindingScope(entitlement.GetResource())
 	if err != nil {
@@ -424,7 +432,7 @@ func (o *roleAssignmentResourceType) Grant(ctx context.Context, principal *v2.Re
 		g := sdkGrant.NewGrant(entitlement.GetResource(), roleAssignmentAssignedEntitlement, principal.GetId())
 		g.Id = strconv.FormatInt(created.RoleAssignmentId, 10)
 		return []*v2.Grant{g}, nil, nil
-	case isGoogleAPIStatus(err, http.StatusPreconditionFailed):
+	case scope.orgUnitID != "" && isGoogleAPIStatus(err, http.StatusPreconditionFailed):
 		// Google's message for this ("The role has assignments made at org-unit scope") does
 		// not say what is wrong.
 		return nil, nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf(
@@ -436,19 +444,19 @@ func (o *roleAssignmentResourceType) Grant(ctx context.Context, principal *v2.Re
 
 	// 409: the user already holds the role at this scope. Google allows one assignment per
 	// user, role and scope, permanent or time-limited.
-	annos := annotations.New(&v2.GrantAlreadyExists{})
+	// Report success only once the assignment is found: a 409 alone doesn't show that the
+	// user holds the role at this scope.
 	existing, lookupErr := o.directAssignmentAt(ctx, scope, userID)
 	if lookupErr != nil {
-		ctxzap.Extract(ctx).Warn("google-workspace: role already assigned but looking up the existing assignment failed",
-			zap.String("role_assignment_resource_id", scope.resourceID()),
-			zap.String(argUserID, userID),
-			zap.Error(lookupErr))
-		return nil, annos, nil
+		return nil, nil, fmt.Errorf("google-workspace: role %s is already assigned at %s but looking up the assignment failed: %w",
+			scope.roleID, scope.resourceID(), lookupErr)
 	}
 	if existing == nil {
-		// The 409 came from an assignment the user doesn't hold directly, or one removed since.
-		return nil, annos, nil
+		// Removed since the insert, or the conflict wasn't about this assignment: let C1 retry.
+		return nil, nil, uhttp.WrapErrors(codes.Aborted, fmt.Sprintf(
+			"google-workspace: inserting role %s at %s conflicted, but the user holds no such assignment", scope.roleID, scope.resourceID()), err)
 	}
+	annos := annotations.New(&v2.GrantAlreadyExists{})
 	if existing.ExpirationDetails != nil && existing.ExpirationDetails.ExpireTime != "" {
 		ctxzap.Extract(ctx).Warn("google-workspace: user already holds the role at this scope through a time-limited assignment; it still expires",
 			zap.String("role_assignment_resource_id", scope.resourceID()),
@@ -463,38 +471,58 @@ func (o *roleAssignmentResourceType) Grant(ctx context.Context, principal *v2.Re
 
 func (o *roleAssignmentResourceType) Revoke(ctx context.Context, grant *v2.Grant) (annotations.Annotations, error) {
 	if o.client.RoleProvisioningService == nil {
-		return nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf("unable to get service for scope %s", admin.AdminDirectoryRolemanagementScope))
+		return nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf("google-workspace: unable to get service for scope %s", admin.AdminDirectoryRolemanagementScope))
 	}
 	if grant.GetPrincipal().GetId().GetResourceType() != resourceTypeUser.Id {
-		return nil, uhttp.WrapErrors(codes.InvalidArgument, "user principal is required")
+		return nil, uhttp.WrapErrors(codes.InvalidArgument, "google-workspace: user principal is required")
 	}
 	scope, err := bindingScope(grant.GetEntitlement().GetResource())
 	if err != nil {
 		return nil, err
 	}
 	userID := grant.GetPrincipal().GetId().GetResource()
-	l := ctxzap.Extract(ctx)
 
-	targetID := grant.GetId()
-	if !isRoleAssignmentID(targetID) {
-		// C1 sends a placeholder when it has no grant ID on file. The binding names a single
-		// assignment, since Google allows one per user, role and scope, so look it up.
-		existing, err := o.directAssignmentAt(ctx, scope, userID)
-		if err != nil {
+	// The grant ID names the assignment at this scope, since Google allows one per user, role
+	// and scope. A 404 on it only shows that assignment is gone: the role may have been
+	// assigned again at the same scope under a new ID, so look it up before reporting the
+	// grant as revoked. C1 sends a placeholder when it has no grant ID on file.
+	if id := grant.GetId(); isRoleAssignmentID(id) {
+		err := o.client.DeleteRoleAssignment(ctx, o.customerID, id)
+		if err == nil {
+			return nil, nil
+		}
+		if !isGoogleAPIStatus(err, http.StatusNotFound) {
 			return nil, err
 		}
-		if existing == nil {
-			l.Debug("google-workspace: role assignment to revoke does not exist",
+	}
+	return o.revokeAssignmentAt(ctx, scope, userID)
+}
+
+// revokeAssignmentAt deletes the user's direct assignment of the binding's role at its
+// scope, found by role and user.
+func (o *roleAssignmentResourceType) revokeAssignmentAt(ctx context.Context, scope roleScope, userID string) (annotations.Annotations, error) {
+	l := ctxzap.Extract(ctx)
+	existing, err := o.directAssignmentAt(ctx, scope, userID)
+	if err != nil {
+		if isUnknownUserID(err) {
+			// A user Google doesn't recognize holds no assignments.
+			l.Debug("google-workspace: user of the role assignment to revoke is unknown to Google",
 				zap.String("role_assignment_resource_id", scope.resourceID()),
 				zap.String(argUserID, userID))
 			return annotations.New(&v2.GrantAlreadyRevoked{}), nil
 		}
-		targetID = strconv.FormatInt(existing.RoleAssignmentId, 10)
+		return nil, err
 	}
-
+	if existing == nil {
+		l.Debug("google-workspace: role assignment to revoke does not exist",
+			zap.String("role_assignment_resource_id", scope.resourceID()),
+			zap.String(argUserID, userID))
+		return annotations.New(&v2.GrantAlreadyRevoked{}), nil
+	}
+	targetID := strconv.FormatInt(existing.RoleAssignmentId, 10)
 	if err := o.client.DeleteRoleAssignment(ctx, o.customerID, targetID); err != nil {
 		if isGoogleAPIStatus(err, http.StatusNotFound) {
-			l.Debug("google-workspace: role assignment to revoke does not exist",
+			l.Debug("google-workspace: role assignment to revoke was removed before the delete",
 				zap.String("role_assignment_resource_id", scope.resourceID()),
 				zap.String(argUserID, userID),
 				zap.String("role_assignment_id", targetID))
