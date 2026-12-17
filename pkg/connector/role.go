@@ -90,6 +90,10 @@ func (o *roleResourceType) Entitlements(ctx context.Context, resource *v2.Resour
 	member.Description = fmt.Sprintf("Has the %s role in Google Workspace", resource.DisplayName)
 	member.Annotations = annos
 	member.DisplayName = fmt.Sprintf("%s Role Member", resource.DisplayName)
+	// Only directory-verified system roles can carry prebuilt role duties.
+	if resource.GetProfile().GetFields()[roleProfileIsSystemRole].GetBoolValue() {
+		sdkEntitlement.WithDuties(roleDutyMappingsFor(resource.DisplayName)...)(member)
+	}
 	return []*v2.Entitlement{member}, nil, nil
 }
 
@@ -164,10 +168,13 @@ func roleBuilder(client *gwclient.GoogleWorkspaceClient, customerId string) *rol
 	}
 }
 
+const roleProfileIsSystemRole = "is_system_role"
+
 func roleProfile(role *admin.Role) map[string]interface{} {
 	profile := make(map[string]interface{})
 	profile["role_id"] = role.RoleId
 	profile["role_name"] = role.RoleName
+	profile[roleProfileIsSystemRole] = role.IsSystemRole
 	return profile
 }
 
