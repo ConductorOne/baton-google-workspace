@@ -140,7 +140,7 @@ func TestRoleEntitlements_DirectorySystemFlag(t *testing.T) {
 	t.Cleanup(server.Close)
 	service, err := directoryAdmin.NewService(ctx, option.WithEndpoint(server.URL+"/"), option.WithHTTPClient(server.Client()))
 	require.NoError(t, err)
-	builder := roleBuilder(&gwclient.GoogleWorkspaceClient{RoleService: service}, "customer")
+	builder := roleBuilder(&gwclient.GoogleWorkspaceClient{RoleService: service}, "customer", false)
 
 	resources, _, err := builder.List(ctx, nil, rs.SyncOpAttrs{})
 	require.NoError(t, err)

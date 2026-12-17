@@ -38,6 +38,8 @@ type fakeRoleAssignmentAPI struct {
 	listMessage string
 	// listQueries records the roleId/userKey query of each list call.
 	listQueries []string
+	// insertStatus, when set, makes every insert fail with that HTTP status.
+	insertStatus int
 	// customerOnlyRoles are rejected at org-unit scope with 412, like a role holding a
 	// privilege that can't be scoped to an org unit.
 	customerOnlyRoles map[int64]bool
@@ -107,6 +109,10 @@ func (f *fakeRoleAssignmentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 	case r.Method == http.MethodPost && rest == "":
 		var in admin.RoleAssignment
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if f.insertStatus != 0 {
+			writeGoogleError(w, f.insertStatus)
+			return
+		}
 		if in.ScopeType == "ORG_UNIT" && f.customerOnlyRoles[in.RoleId] {
 			writeGoogleError(w, http.StatusPreconditionFailed)
 			return
