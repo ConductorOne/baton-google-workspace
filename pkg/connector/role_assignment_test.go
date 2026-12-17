@@ -519,3 +519,111 @@ func requireResourceID(t *testing.T, want, got *v2.ResourceId) {
 	t.Helper()
 	require.True(t, proto.Equal(want, got), "want %v, got %v", want, got)
 }
+
+func TestRoleAssignmentRevoke_RealGrantIDNotFound_ReassignedAtScope_DeletesCurrentAssignment(t *testing.T) {
+	// The role was removed and assigned again at the same scope since the last sync: the grant
+	// ID on file (12) is gone, and the user holds the role as 13.
+	api := newFakeDirectoryAPI(scopedAssignment(13, scopableRoleID, testUserID, "user", testOrgUnitA))
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+
+	annos, err := o.Revoke(context.Background(), scopedGrant(t, "1001:org_unit:"+testOrgUnitA, "12"))
+	require.NoError(t, err)
+	require.False(t, annos.Contains(&v2.GrantAlreadyRevoked{}), "the user still held the role")
+	require.Equal(t, []string{"13"}, api.roles.deleted)
+}
+
+func TestRoleAssignmentRevoke_UnknownUserID_ReportsAlreadyRevoked(t *testing.T) {
+	// Google answers a lookup for a user ID it doesn't recognize with 400 "Invalid User Id".
+	api := newFakeDirectoryAPI()
+	api.roles.listStatus = http.StatusBadRequest
+	api.roles.listMessage = "Invalid User Id"
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+
+	for _, grantID := range []string{sdkGrant.UnknownGrantId, "12"} {
+		annos, err := o.Revoke(context.Background(), scopedGrant(t, "1001:organization", grantID))
+		require.NoError(t, err, grantID)
+		require.True(t, annos.Contains(&v2.GrantAlreadyRevoked{}), grantID)
+	}
+	require.Empty(t, api.roles.deleted)
+}
+
+func TestRoleAssignmentRevoke_GroupPrincipal_IsInvalidArgument(t *testing.T) {
+	api := newFakeDirectoryAPI(scopedAssignment(14, scopableRoleID, "grp1", "group", ""))
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+	grant := scopedGrant(t, "1001:organization", "14")
+	grant.Principal = &v2.Resource{Id: &v2.ResourceId{ResourceType: resourceTypeGroup.Id, Resource: "grp1"}}
+
+	_, err := o.Revoke(context.Background(), grant)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Empty(t, api.roles.deleted)
+}
+
+func TestRoleAssignmentGrant_ConflictWithoutDirectAssignment_IsAborted(t *testing.T) {
+	// The insert conflicts, but the user holds no direct assignment at the scope (here, one
+	// the fake files under the same ID as a group's): not proof that the grant exists.
+	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "group", ""))
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+
+	grants, annos, err := o.Grant(context.Background(), testUserPrincipal(), scopedEntitlement(t, "1001:organization"))
+	require.Equal(t, codes.Aborted, status.Code(err))
+	require.Empty(t, grants)
+	require.False(t, annos.Contains(&v2.GrantAlreadyExists{}))
+}
+
+func TestRoleAssignmentGrant_ConflictLookupFails_ReturnsError(t *testing.T) {
+	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
+	api.roles.listStatus = http.StatusServiceUnavailable
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+
+	_, annos, err := o.Grant(context.Background(), testUserPrincipal(), scopedEntitlement(t, "1001:organization"))
+	require.Error(t, err)
+	require.False(t, annos.Contains(&v2.GrantAlreadyExists{}))
+}
+
+func TestRoleAssignmentGrant_PreconditionFailedAtOrganization_IsNotRelabelled(t *testing.T) {
+	api := newFakeDirectoryAPI()
+	api.roles.insertStatus = http.StatusPreconditionFailed
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+
+	_, _, err := o.Grant(context.Background(), testUserPrincipal(), scopedEntitlement(t, "1001:organization"))
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "at org unit", "the org-unit explanation only fits an org-unit insert")
+}
+
+func TestRoleAssignmentEntitlements_SystemRole_CarriesRoleDuties(t *testing.T) {
+	api := newFakeDirectoryAPI(
+		scopedAssignment(11, scopableRoleID, testUserID, "user", testOrgUnitA),
+		scopedAssignment(12, customerOnlyRoleID, testUserID, "user", ""),
+	)
+	api.rolePages[0][0].RoleName = roleNameHelpDeskAdmin
+	api.rolePages[0][0].IsSystemRole = true
+	api.rolePages[0][1].RoleName = roleNameHelpDeskAdmin // not a system role: no duties
+	o := newRoleAssignmentBuilder(newTestScopedClient(t, api), testCustomerID)
+	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	require.NoError(t, err)
+	require.Len(t, res, 2)
+
+	for _, r := range res {
+		ents, _, err := o.Entitlements(context.Background(), r, rs.SyncOpAttrs{})
+		require.NoError(t, err)
+		require.Len(t, ents, 1)
+		got := dutiesOf(t, ents[0])
+		if strings.HasPrefix(r.GetId().GetResource(), "1001:") {
+			require.Equal(t, len(roleDutyMappingsFor(roleNameHelpDeskAdmin)), len(got))
+			require.NotEmpty(t, got)
+		} else {
+			require.Empty(t, got)
+		}
+	}
+}
+
+func TestBindingScope_TraitRoleIsNotARole_IsInvalidArgument(t *testing.T) {
+	r, err := rs.NewScopeBindingResource("x", resourceTypeRoleAssignment, "1001:organization",
+		[]rs.ScopeBindingTraitOption{
+			rs.WithRoleScopeRoleId(&v2.ResourceId{ResourceType: resourceTypeUser.Id, Resource: "1001"}),
+			rs.WithRoleScopeResourceId(&v2.ResourceId{ResourceType: resourceTypeOrganization.Id, Resource: testRealCustomerID}),
+		})
+	require.NoError(t, err)
+	_, err = bindingScope(r)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
