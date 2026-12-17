@@ -13,21 +13,16 @@ const (
 	dutyGroupMembershipChange = "group_membership.change"
 	dutyAdminRoleAssign       = "admin_role.assign"
 	dutySecurityPolicyChange  = "security_policy.change"
-	dutySecurityPolicyApprove = "security_policy.approve"
 	dutyAppIntegrationChange  = "app_integration.change"
 )
 
-// Prebuilt administrator roles are identified by the stable system role name
-// the Admin SDK returns in roles.list (roleName), which the connector uses as
-// the role resource's display name. Custom roles cannot start with an
-// underscore-prefixed system name, and are left unannotated: the connector
-// does not keep role privileges, so their duties cannot be derived.
+// For roles with isSystemRole set by Google, match the stable roleName from
+// roles.list, which the connector uses as the resource's display name.
 const (
 	roleNameSuperAdmin          = "_SEED_ADMIN_ROLE"
 	roleNameUserManagementAdmin = "_USER_MANAGEMENT_ADMIN_ROLE"
 	roleNameHelpDeskAdmin       = "_HELP_DESK_ADMIN_ROLE"
 	roleNameGroupsAdmin         = "_GROUPS_ADMIN_ROLE"
-	roleNameServicesAdmin       = "_SERVICES_ADMIN_ROLE"
 )
 
 // Not covered, deliberately:
@@ -36,6 +31,9 @@ const (
 //     role privileges, which are not synced.
 //   - Groups Editor, Multi-party approval Admin and Directory Sync Admin: their
 //     system role names are not verified, so they are not matched.
+//   - Approval duties require tenant multi-party approval settings, which
+//     aren't synced. Marketplace service settings don't establish that
+//     Services Admin can change SSO, provisioning, federation or credentials.
 //   - Group owners and managers, assignment scope (org unit) and custom roles
 //     need data the connector does not read.
 //
@@ -50,9 +48,8 @@ type roleDutyMapping struct {
 }
 
 const (
-	condNonAdminUsers = "Applies only to non-administrator users, and possibly only within one organizational unit."
-	condMPAOn         = "Applies only when multi-party approval is turned on."
-	condMarketplace   = "Applies only to Marketplace apps; Google does not document whether SAML apps are covered."
+	condNonAdminUsers = "Applies only to non-administrator users. May be limited to specific organizational units."
+	condOrgUnit       = "May be limited to specific organizational units."
 )
 
 var roleDutyMappings = map[string][]roleDutyMapping{
@@ -63,25 +60,21 @@ var roleDutyMappings = map[string][]roleDutyMapping{
 		{dutyGroupMembershipChange, true, ""},
 		{dutySecurityPolicyChange, true, ""},
 		{dutyAppIntegrationChange, true, ""},
-		{dutySecurityPolicyApprove, true, condMPAOn},
 	},
 	roleNameGroupsAdmin: {
 		{dutyGroupMembershipChange, true, ""},
 	},
 	roleNameUserManagementAdmin: {
-		{dutyUserAccountCreate, false, ""},
-		{dutyUserCredentialReset, false, condNonAdminUsers},
+		{dutyUserAccountCreate, true, condOrgUnit},
+		{dutyUserCredentialReset, true, condNonAdminUsers},
 	},
 	roleNameHelpDeskAdmin: {
 		{dutyUserCredentialReset, false, condNonAdminUsers},
 	},
-	roleNameServicesAdmin: {
-		{dutyAppIntegrationChange, false, condMarketplace},
-	},
 }
 
-// roleDutyMappingsFor returns the duty mappings for the role with the given
-// system role name, in table order. Unknown and custom roles return nil.
+// roleDutyMappingsFor returns mappings in table order for a verified system
+// role name. Unmapped system roles return nil.
 func roleDutyMappingsFor(roleName string) []*v2.DutyMapping {
 	var rv []*v2.DutyMapping
 	for _, m := range roleDutyMappings[roleName] {
