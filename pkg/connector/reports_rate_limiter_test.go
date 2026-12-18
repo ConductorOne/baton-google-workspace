@@ -105,6 +105,11 @@ func requestRate403Err() *googleapi.Error {
 	}
 }
 
+// productionWrapped403Err mirrors what client.ListActivities returns for a request-rate 403.
+func productionWrapped403Err() error {
+	return errors.Join(status.Error(codes.Unavailable, "rate limited"), requestRate403Err())
+}
+
 const requestRate403Body = `{"error":{"code":403,"message":"Request rate higher than configured.",` +
 	`"errors":[{"message":"Request rate higher than configured.","domain":"usageLimits","reason":"quotaExceeded"}]}}`
 
@@ -240,8 +245,8 @@ func TestRetryListActivities_Throttle403(t *testing.T) {
 
 func TestThrottleSleep(t *testing.T) {
 	const (
-		floor      = 10 * time.Millisecond
-		maxBackoff = 50 * time.Millisecond
+		floor   = 10 * time.Millisecond
+		hintCap = 50 * time.Millisecond
 	)
 	withRetryInfo := func(delay string) *googleapi.Error {
 		e := requestRate403Err()
@@ -249,18 +254,62 @@ func TestThrottleSleep(t *testing.T) {
 		return e
 	}
 
-	if got := throttleSleep(time.Millisecond, floor, maxBackoff, requestRate403Err()); got != floor {
+	if got := throttleSleep(time.Millisecond, floor, hintCap, requestRate403Err()); got != floor {
 		t.Fatalf("expected the floor, got %v", got)
 	}
-	if got := throttleSleep(40*time.Millisecond, floor, maxBackoff, requestRate403Err()); got != 40*time.Millisecond {
+	if got := throttleSleep(40*time.Millisecond, floor, hintCap, requestRate403Err()); got != 40*time.Millisecond {
 		t.Fatalf("expected a backoff above the floor to be kept, got %v", got)
 	}
-	if got := throttleSleep(time.Millisecond, floor, maxBackoff, withRetryInfo("0.02s")); got != 20*time.Millisecond {
+	if got := throttleSleep(time.Millisecond, floor, hintCap, withRetryInfo("0.02s")); got != 20*time.Millisecond {
 		t.Fatalf("expected RetryInfo above the floor to be honored, got %v", got)
 	}
-	if got := throttleSleep(time.Millisecond, floor, maxBackoff, withRetryInfo("30s")); got != maxBackoff {
-		t.Fatalf("expected RetryInfo to be capped at maxBackoff, got %v", got)
+	if got := throttleSleep(time.Millisecond, floor, hintCap, withRetryInfo("30s")); got != hintCap {
+		t.Fatalf("expected RetryInfo to be capped at the hint cap, got %v", got)
 	}
+	if got := throttleSleep(time.Millisecond, floor, reportsThrottleHintCap, withRetryInfo("45s")); got != 45*time.Second {
+		t.Fatalf("expected a RetryInfo above reportsMaxBackoff but within the quota window to be honored, got %v", got)
+	}
+}
+
+func TestRetryListActivities_ThrottleNearDeadline(t *testing.T) {
+	const (
+		initialBackoff = time.Millisecond
+		maxBackoff     = 200 * time.Millisecond
+		throttleFloor  = time.Second
+	)
+
+	t.Run("fails fast with the throttle error when the wait would outlast the deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		call, calls := blockingCall(0, productionWrapped403Err())
+		start := time.Now()
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, throttleFloor, "u", "app", "event", "", "", "", 10)
+		if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+			t.Fatalf("expected to return before the deadline, took %v", elapsed)
+		}
+		if got := atomic.LoadInt32(calls); got != 1 {
+			t.Fatalf("expected exactly 1 call, got %d", got)
+		}
+		if got := status.Code(err); got != codes.Unavailable {
+			t.Fatalf("expected codes.Unavailable, got %v (%v)", got, err)
+		}
+		if !strings.Contains(err.Error(), "persisted after 1 attempts") {
+			t.Fatalf("expected the rate-limit context, got %v", err)
+		}
+	})
+
+	t.Run("keeps the throttle error when ctx is cancelled during the wait", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		call, _ := blockingCall(0, productionWrapped403Err())
+		time.AfterFunc(20*time.Millisecond, cancel)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, throttleFloor, "u", "app", "event", "", "", "", 10)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if got := status.Code(err); got != codes.Unavailable {
+			t.Fatalf("expected codes.Unavailable to survive cancellation, got %v (%v)", got, err)
+		}
+	})
 }
 
 func TestRetryListActivities(t *testing.T) {

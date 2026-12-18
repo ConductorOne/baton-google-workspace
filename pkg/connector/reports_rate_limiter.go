@@ -60,6 +60,9 @@ const (
 	// reportsThrottleBackoffFloor is the minimum wait after a 429/throttle 403, so retries
 	// don't all land inside the same per-minute quota window that is being exceeded.
 	reportsThrottleBackoffFloor = 12 * time.Second
+	// reportsThrottleHintCap caps Google's RetryInfo delay at the per-minute quota window the
+	// error classifier advertises, so a server hint is never cut below the wait it asks for.
+	reportsThrottleHintCap = time.Minute
 
 	// reportsPerAttemptTimeout bounds a single ListActivities call, not the retry loop as a
 	// whole, so a genuinely hung request is retried like any other transient error instead of
@@ -230,22 +233,29 @@ func retryListActivities(
 		// treat that like a retryable 429/503 rather than "out of time."
 		hungAttempt := applyPerAttemptTimeout && timeoutShaped && ctx.Err() == nil
 		throttleErr, throttled := throttleShapedReportsError(err)
-		if attempt >= maxRetries || (!isRetryableReportsError(err) && !hungAttempt) {
+		giveUp := func() error {
 			if applyPerAttemptTimeout && allHungSoFar {
 				// Every attempt so far has been a genuine hang, not a real error: tag distinctly,
 				// whether retries ran out on a hung attempt or ctx itself cut this one short too.
-				return nil, fmt.Errorf("%w: %w", errHungLookup, err)
+				return fmt.Errorf("%w: %w", errHungLookup, err)
 			}
 			if throttled {
-				return nil, fmt.Errorf("google-workspace-connector: reports api filter-query rate limit persisted after %d attempts "+
-					"(Google limit: 250/min per Cloud project; other workloads using the same project count against it): %w", attempt+1, err)
+				return fmt.Errorf("google-workspace-connector: reports api filter-query rate limit persisted after %d attempts "+
+					"(the quota is per Cloud project, so other workloads using the same project count against it): %w", attempt+1, err)
 			}
-			return nil, err
+			return err
+		}
+		if attempt >= maxRetries || (!isRetryableReportsError(err) && !hungAttempt) {
+			return nil, giveUp()
 		}
 
 		sleep := backoff + rand.N(backoff) //nolint:gosec // jitter timing only, not security-sensitive
 		if throttled {
-			sleep = throttleSleep(sleep, throttleFloor, maxBackoff, throttleErr)
+			sleep = throttleSleep(sleep, throttleFloor, reportsThrottleHintCap, throttleErr)
+			// Sleeping past the caller's deadline would replace the classified throttle error with a bare ctx error.
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < sleep {
+				return nil, giveUp()
+			}
 			ctxzap.Extract(ctx).Debug("reports api rate limited, retrying",
 				zap.Int("attempt", attempt+1),
 				zap.Int("http_status", throttleErr.Code),
@@ -260,7 +270,7 @@ func retryListActivities(
 			if applyPerAttemptTimeout && allHungSoFar {
 				return nil, fmt.Errorf("%w: %w", errHungLookup, ctx.Err())
 			}
-			return nil, ctx.Err()
+			return nil, errors.Join(ctx.Err(), err)
 		}
 		backoff *= 2
 		if backoff > maxBackoff {
@@ -298,12 +308,11 @@ func throttleShapedReportsError(err error) (*googleapi.Error, bool) {
 }
 
 // throttleSleep raises sleep to at least the throttle floor, or Google's RetryInfo delay when
-// larger, with that minimum capped at maxBackoff.
-func throttleSleep(sleep, floor, maxBackoff time.Duration, gerr *googleapi.Error) time.Duration {
+// larger, with that delay capped at hintCap.
+func throttleSleep(sleep, floor, hintCap time.Duration, gerr *googleapi.Error) time.Duration {
 	minSleep := floor
 	if d, ok := gwclient.RetryDelayFromDetails(gerr); ok && d > minSleep {
-		minSleep = d
+		minSleep = min(d, hintCap)
 	}
-	minSleep = min(minSleep, maxBackoff)
 	return max(sleep, minSleep)
 }

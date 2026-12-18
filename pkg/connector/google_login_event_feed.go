@@ -29,10 +29,10 @@ type bestActivity struct {
 // true latest activity within this first page.
 const googleLoginLookupMaxResults = 50
 
-// googleLoginLookupTimeout caps a single user's lookup, including retries. Room for 2 hung
-// attempts (~51s of reportsMaxRetries); a 3rd still-hung attempt is cut short by this deadline
-// and tagged as errHungLookup rather than retried further.
-const googleLoginLookupTimeout = 60 * time.Second
+// googleLoginLookupTimeout caps a single user's lookup, including retries. Covers 3 hung attempts
+// (75s) plus backoff, or 2 hung attempts plus a floored throttle wait; a longer throttle wait
+// fails fast with the throttle error instead of sleeping past this deadline.
+const googleLoginLookupTimeout = 90 * time.Second
 
 // googleLoginHungSkips is the running total of errHungLookup skips, for the log line below.
 var googleLoginHungSkips hungLookupSkipCounter

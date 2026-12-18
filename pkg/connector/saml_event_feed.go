@@ -24,10 +24,10 @@ import (
 // latest activity within this first page.
 const samlAppLookupMaxResults = 50
 
-// samlAppLookupTimeout caps a single user's lookup, including retries. Room for 2 hung attempts
-// (~51s of reportsMaxRetries); a 3rd still-hung attempt is cut short by this deadline and tagged
-// as errHungLookup rather than retried further.
-const samlAppLookupTimeout = 60 * time.Second
+// samlAppLookupTimeout caps a single user's lookup, including retries. Covers 3 hung attempts
+// (75s) plus backoff, or 2 hung attempts plus a floored throttle wait; a longer throttle wait
+// fails fast with the throttle error instead of sleeping past this deadline.
+const samlAppLookupTimeout = 90 * time.Second
 
 // samlHungSkips is the running total of errHungLookup skips, for the log line below.
 var samlHungSkips hungLookupSkipCounter
