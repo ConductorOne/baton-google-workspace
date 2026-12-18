@@ -6,8 +6,6 @@ import (
 
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
-
-	gwclient "github.com/conductorone/baton-google-workspace/pkg/client"
 )
 
 // organizationDescription says what the organization covers. Google has no separate root
@@ -19,16 +17,20 @@ const organizationDescription = "The Google Workspace organization (customer acc
 // organizationScopeName is how a role assignment binding names the organization scope.
 const organizationScopeName = "whole organization"
 
+// customerIDResolver returns the immutable customer ID (C0xxxxxxx) for the configured one,
+// which may be an alias such as my_customer. Resource IDs use it so they stay the same if the
+// configuration switches between the two; API calls use the configured value.
+type customerIDResolver func(ctx context.Context) (string, error)
+
 // organizationResourceType syncs the one resource for the Google Workspace account (the
 // customer): the scope of CUSTOMER role assignments and the parent of the top-level org
 // units.
 type organizationResourceType struct {
-	client     *gwclient.GoogleWorkspaceClient
-	customerID string
+	resolveCustomerID customerIDResolver
 }
 
-func newOrganizationBuilder(client *gwclient.GoogleWorkspaceClient, customerID string) *organizationResourceType {
-	return &organizationResourceType{client: client, customerID: customerID}
+func newOrganizationBuilder(resolveCustomerID customerIDResolver) *organizationResourceType {
+	return &organizationResourceType{resolveCustomerID: resolveCustomerID}
 }
 
 func (o *organizationResourceType) ResourceType(_ context.Context) *v2.ResourceType {
@@ -36,7 +38,7 @@ func (o *organizationResourceType) ResourceType(_ context.Context) *v2.ResourceT
 }
 
 func (o *organizationResourceType) List(ctx context.Context, _ *v2.ResourceId, _ rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	customerID, err := o.client.GetCustomerID(ctx, o.customerID)
+	customerID, err := o.resolveCustomerID(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
