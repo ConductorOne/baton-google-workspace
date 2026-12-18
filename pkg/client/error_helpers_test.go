@@ -47,7 +47,7 @@ func TestWrapGoogleApiErrorWithContext_403Throttle(t *testing.T) {
 		require.True(t, found.GetResetAt().AsTime().After(before), "ResetAt should be in the future")
 	})
 
-	t.Run("quotaExceeded stays PermissionDenied - not reliably transient, unlike userRateLimitExceeded", func(t *testing.T) {
+	t.Run("quotaExceeded without rate evidence stays PermissionDenied", func(t *testing.T) {
 		e := &googleapi.Error{
 			Code:   403,
 			Errors: []googleapi.ErrorItem{{Reason: errorReasonQuotaExceeded}},
@@ -57,6 +57,75 @@ func TestWrapGoogleApiErrorWithContext_403Throttle(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, codes.PermissionDenied, st.Code())
 	})
+
+	t.Run("quotaExceeded with a request-rate message reclassifies to Unavailable with a per-minute reset", func(t *testing.T) {
+		e := requestRateQuotaExceeded()
+		before := time.Now()
+		wrapped := wrapGoogleApiErrorWithContext(e, "failed to list saml activities")
+		st, ok := status.FromError(wrapped)
+		require.True(t, ok)
+		require.Equal(t, codes.Unavailable, st.Code())
+
+		var found *v2.RateLimitDescription
+		for _, d := range st.Details() {
+			if rl, ok := d.(*v2.RateLimitDescription); ok {
+				found = rl
+			}
+		}
+		require.NotNil(t, found)
+		resetIn := found.GetResetAt().AsTime().Sub(before)
+		require.InDelta(t, time.Minute.Seconds(), resetIn.Seconds(), 5)
+	})
+
+	for _, tc := range []struct {
+		name string
+		e    *googleapi.Error
+		want codes.Code
+	}{
+		{
+			name: "quotaExceeded with a daily message stays PermissionDenied",
+			e: &googleapi.Error{Code: 403, Message: "Request rate higher than configured per day.",
+				Errors: []googleapi.ErrorItem{{Reason: errorReasonQuotaExceeded}}},
+			want: codes.PermissionDenied,
+		},
+		{
+			name: "quotaExceeded with daily quota metadata stays PermissionDenied",
+			e: &googleapi.Error{Code: 403, Message: "Quota exceeded.",
+				Details: []interface{}{quotaErrorInfo(errorInfoReasonQuotaExceeded, "1/d/{project}")}},
+			want: codes.PermissionDenied,
+		},
+		{
+			name: "quotaExceeded with per-minute quota metadata reclassifies to Unavailable",
+			e: &googleapi.Error{Code: 403, Message: "Quota exceeded.",
+				Errors:  []googleapi.ErrorItem{{Reason: errorReasonQuotaExceeded}},
+				Details: []interface{}{quotaErrorInfo(errorInfoReasonQuotaExceeded, "1/min/{project}/{user}")}},
+			want: codes.Unavailable,
+		},
+		{
+			name: "ErrorInfo QUOTA_EXCEEDED with a request-rate message reclassifies to Unavailable",
+			e: &googleapi.Error{Code: 403, Message: "Request rate higher than configured.",
+				Details: []interface{}{map[string]interface{}{"reason": errorInfoReasonQuotaExceeded}}},
+			want: codes.Unavailable,
+		},
+		{
+			name: "a request-rate message without a quotaExceeded reason stays PermissionDenied",
+			e: &googleapi.Error{Code: 403, Message: "Request rate higher than configured.",
+				Errors: []googleapi.ErrorItem{{Reason: "forbidden"}}},
+			want: codes.PermissionDenied,
+		},
+		{
+			name: "429 quotaExceeded keeps the 429 Unavailable path",
+			e: &googleapi.Error{Code: 429, Message: "Request rate higher than configured.",
+				Errors: []googleapi.ErrorItem{{Reason: errorReasonQuotaExceeded}}},
+			want: codes.Unavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, ok := status.FromError(wrapGoogleApiErrorWithContext(tc.e, "test"))
+			require.True(t, ok)
+			require.Equal(t, tc.want, st.Code())
+		})
+	}
 
 	t.Run("structured ErrorInfo RATE_LIMIT_EXCEEDED reclassifies to Unavailable", func(t *testing.T) {
 		e := &googleapi.Error{
@@ -111,4 +180,78 @@ func TestIsThrottled(t *testing.T) {
 	// isThrottled now self-scopes to 403 (matching isCloudIdentityAPIDisabledError's
 	// pattern) - the same throttle reason on a different status code must not match.
 	require.False(t, isThrottled(&googleapi.Error{Code: 429, Errors: []googleapi.ErrorItem{{Reason: errorReasonRateLimitExceeded}}}))
+}
+
+func requestRateQuotaExceeded() *googleapi.Error {
+	return &googleapi.Error{
+		Code:    403,
+		Message: "Request rate higher than configured.",
+		Errors:  []googleapi.ErrorItem{{Reason: errorReasonQuotaExceeded, Message: "Request rate higher than configured."}},
+	}
+}
+
+func quotaErrorInfo(reason, quotaUnit string) map[string]interface{} {
+	return map[string]interface{}{
+		"@type":    "type.googleapis.com/google.rpc.ErrorInfo",
+		"reason":   reason,
+		"metadata": map[string]interface{}{"quota_unit": quotaUnit},
+	}
+}
+
+func TestIsTransientQuotaExceededAndIsRetryableThrottle403(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		e             *googleapi.Error
+		wantTransient bool
+		wantRetryable bool
+	}{
+		{name: "request-rate message", e: requestRateQuotaExceeded(), wantTransient: true, wantRetryable: true},
+		{name: "rate message only on the error item", e: &googleapi.Error{Code: 403,
+			Errors: []googleapi.ErrorItem{{Reason: errorReasonQuotaExceeded, Message: "Request rate higher than configured."}}},
+			wantTransient: true, wantRetryable: true},
+		{name: "per-minute metadata", e: &googleapi.Error{Code: 403,
+			Details: []interface{}{quotaErrorInfo(errorInfoReasonQuotaExceeded, "1/min/{project}")}},
+			wantTransient: true, wantRetryable: true},
+		{name: "bare quotaExceeded", e: &googleapi.Error{Code: 403,
+			Errors: []googleapi.ErrorItem{{Reason: errorReasonQuotaExceeded}}}},
+		{name: "daily metadata overrides rate message", e: &googleapi.Error{Code: 403, Message: "Request rate higher than configured.",
+			Details: []interface{}{quotaErrorInfo(errorInfoReasonQuotaExceeded, "1/d/{project}")}}},
+		{name: "rate message without quotaExceeded reason", e: &googleapi.Error{Code: 403, Message: "Request rate higher than configured.",
+			Errors: []googleapi.ErrorItem{{Reason: "forbidden"}}}},
+		{name: "non-403 code", e: &googleapi.Error{Code: 429, Message: "Request rate higher than configured.",
+			Errors: []googleapi.ErrorItem{{Reason: errorReasonQuotaExceeded}}}},
+		{name: "userRateLimitExceeded is retryable but not quotaExceeded", e: &googleapi.Error{Code: 403,
+			Errors: []googleapi.ErrorItem{{Reason: errorReasonUserRateLimitExceeded}}}, wantRetryable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.wantTransient, isTransientQuotaExceeded(tc.e))
+			require.Equal(t, tc.wantRetryable, IsRetryableThrottle403(tc.e))
+		})
+	}
+}
+
+func TestRetryDelayFromDetails(t *testing.T) {
+	retryInfo := func(delay interface{}) *googleapi.Error {
+		return &googleapi.Error{Code: 403, Details: []interface{}{
+			map[string]interface{}{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay},
+		}}
+	}
+
+	d, ok := RetryDelayFromDetails(retryInfo("30s"))
+	require.True(t, ok)
+	require.Equal(t, 30*time.Second, d)
+
+	_, ok = RetryDelayFromDetails(retryInfo("soon"))
+	require.False(t, ok)
+
+	_, ok = RetryDelayFromDetails(retryInfo(30))
+	require.False(t, ok)
+
+	_, ok = RetryDelayFromDetails(&googleapi.Error{Code: 403})
+	require.False(t, ok)
+
+	_, ok = RetryDelayFromDetails(&googleapi.Error{Code: 403, Details: []interface{}{
+		map[string]interface{}{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "retryDelay": "30s"},
+	}})
+	require.False(t, ok)
 }
