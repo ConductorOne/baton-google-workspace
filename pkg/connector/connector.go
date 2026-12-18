@@ -581,17 +581,24 @@ func (c *GoogleWorkspace) newClient(ctx context.Context) (*gwclient.GoogleWorksp
 	// absent from sync) is a different operator problem than a missing
 	// provisioning/action/enrichment scope.
 	if len(skippedServices) > 0 {
-		var missingResourceTypes, degradedOther []string
+		var missingResourceTypes, failingResourceTypes, degradedOther []string
 		for _, purpose := range skippedServices {
-			if syncGatingPurposes[purpose] {
+			switch {
+			case syncGatingPurposes[purpose]:
 				missingResourceTypes = append(missingResourceTypes, purpose)
-			} else {
+			case syncFailingPurposes[purpose]:
+				failingResourceTypes = append(failingResourceTypes, purpose)
+			default:
 				degradedOther = append(degradedOther, purpose)
 			}
 		}
 		if len(missingResourceTypes) > 0 {
 			l.Debug("google-workspace: some resource types will be entirely absent from sync due to a missing OAuth scope",
 				zap.Strings("missing_resource_types", missingResourceTypes))
+		}
+		if len(failingResourceTypes) > 0 {
+			l.Debug("google-workspace: some resource types will fail sync due to a missing OAuth scope",
+				zap.Strings("failing_resource_types", failingResourceTypes))
 		}
 		if len(degradedOther) > 0 {
 			l.Debug("google-workspace: some provisioning operations, actions, or optional sync enrichment are unavailable due to a missing OAuth scope",
@@ -634,12 +641,18 @@ var subsumedByBroaderScope = map[string]string{
 	directoryAdmin.AdminDirectoryRolemanagementReadonlyScope: "admin.directory.rolemanagement",
 }
 
+// syncFailingPurposes are recordServiceInit purposes whose resource types fail the sync when
+// their service is missing, instead of being left out: with use-scoped-roles, leaving the
+// role assignment types out would read as every role assignment being removed.
+var syncFailingPurposes = map[string]bool{
+	"role assignment synchronization": true,
+}
+
 // syncGatingPurposes are recordServiceInit purposes whose service gates
 // whether a resource type is registered at all, vs. every other purpose
 // (provisioning/actions/enrichment), which fails per-invocation instead.
 var syncGatingPurposes = map[string]bool{
 	"role resource synchronization":    true,
-	"role assignment synchronization":  true,
 	"user resource synchronization":    true,
 	"group resource synchronization":   true,
 	"group membership synchronization": true,
