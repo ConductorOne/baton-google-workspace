@@ -317,13 +317,13 @@ func otherAssignmentIDs(assignments []*admin.RoleAssignment, except *admin.RoleA
 	return ids
 }
 
-// directUserRoleAssignments returns the assignments of roleID held by userID directly. An
-// assignment the user inherits through a group is left out: sync models it as the group's
-// grant, and removing it would revoke the role from every member of that group.
 func (o *roleResourceType) directUserRoleAssignments(ctx context.Context, roleID, userID string) ([]*admin.RoleAssignment, error) {
 	return directUserRoleAssignments(ctx, o.client, o.customerId, roleID, userID)
 }
 
+// directUserRoleAssignments returns the assignments of roleID held by userID directly. An
+// assignment the user inherits through a group is left out: sync models it as the group's
+// grant, and removing it would revoke the role from every member of that group.
 func directUserRoleAssignments(ctx context.Context, client *gwclient.GoogleWorkspaceClient, customerID, roleID, userID string) ([]*admin.RoleAssignment, error) {
 	var rv []*admin.RoleAssignment
 	pageToken := ""

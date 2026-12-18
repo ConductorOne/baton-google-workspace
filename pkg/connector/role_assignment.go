@@ -41,9 +41,6 @@ var (
 	// roleAssignmentCacheNamespace caches a role's assignments by binding resource ID for
 	// the rest of the sync, so the bindings of one role share a single listing.
 	roleAssignmentCacheNamespace = sessions.WithPrefix("role_assignment_cache")
-	// roleAssignmentLoadedNamespace marks the roles whose assignments are in the cache. A
-	// binding with no cache entry of a loaded role has no assignments.
-	roleAssignmentLoadedNamespace = sessions.WithPrefix("role_assignment_loaded")
 )
 
 // roleScope identifies a scope binding: one role at one scope. An empty orgUnitID is the
@@ -75,7 +72,7 @@ func parseRoleAssignmentID(id string) (roleScope, error) {
 
 // bindingScope returns the role and scope a binding stands for. It reads the scope binding
 // trait, as the Azure connector does, and falls back to the resource ID when the trait is
-// absent.
+// absent or can't be read.
 func bindingScope(r *v2.Resource) (roleScope, error) {
 	trait, err := rs.GetScopeBindingTrait(r)
 	if err != nil || trait == nil {
@@ -332,20 +329,19 @@ func roleAssignmentPrincipal(assignedTo, assigneeType string) (*v2.ResourceId, [
 }
 
 // assignmentsAt returns the assignments of the binding's role at its scope. List lists each
-// role's assignments once and caches them by scope for the rest of the sync; without the
-// cache (a failing session store, or no session) the role is listed again.
+// role's assignments once and caches them by scope for the rest of the sync. List emits a
+// binding only where the role has assignments, so every binding it emitted has a cache entry:
+// one session read answers Grants. A missing entry, a failing session store or no session
+// lists the role again.
 func (o *roleAssignmentResourceType) assignmentsAt(ctx context.Context, ss sessions.SessionStore, scope roleScope) ([]cachedAssignment, error) {
-	l := ctxzap.Extract(ctx)
 	if ss != nil {
-		_, loaded, err := session.GetJSON[bool](ctx, ss, scope.roleID, roleAssignmentLoadedNamespace)
-		if err == nil && loaded {
-			got, _, err := session.GetJSON[[]cachedAssignment](ctx, ss, scope.resourceID(), roleAssignmentCacheNamespace)
-			if err == nil {
-				return got, nil
-			}
-			l.Debug("google-workspace: reading cached role assignments failed, listing them again", zap.String("role_id", scope.roleID), zap.Error(err))
-		} else if err != nil {
-			l.Debug("google-workspace: reading the role assignment cache failed, listing them again", zap.String("role_id", scope.roleID), zap.Error(err))
+		got, found, err := session.GetJSON[[]cachedAssignment](ctx, ss, scope.resourceID(), roleAssignmentCacheNamespace)
+		if err == nil && found {
+			return got, nil
+		}
+		if err != nil {
+			ctxzap.Extract(ctx).Debug("google-workspace: reading cached role assignments failed, listing them again",
+				zap.String("role_id", scope.roleID), zap.Error(err))
 		}
 	}
 
@@ -364,11 +360,7 @@ func (o *roleAssignmentResourceType) loadRoleAssignments(ctx context.Context, ss
 		return nil, err
 	}
 	if ss != nil {
-		err := session.SetManyJSON(ctx, ss, byScope, roleAssignmentCacheNamespace)
-		if err == nil {
-			err = session.SetJSON(ctx, ss, roleID, true, roleAssignmentLoadedNamespace)
-		}
-		if err != nil {
+		if err := session.SetManyJSON(ctx, ss, byScope, roleAssignmentCacheNamespace); err != nil {
 			ctxzap.Extract(ctx).Debug("google-workspace: caching role assignments failed", zap.String("role_id", roleID), zap.Error(err))
 		}
 	}
@@ -443,10 +435,9 @@ func (o *roleAssignmentResourceType) Grant(ctx context.Context, principal *v2.Re
 		return nil, nil, err
 	}
 
-	// 409: the user already holds the role at this scope. Google allows one assignment per
-	// user, role and scope, permanent or time-limited.
-	// Report success only once the assignment is found: a 409 alone doesn't show that the
-	// user holds the role at this scope.
+	// 409: Google allows one assignment per user, role and scope, permanent or time-limited,
+	// so the user most likely holds the role here already. A 409 alone doesn't show that:
+	// report success only once the assignment is found.
 	existing, lookupErr := o.directAssignmentAt(ctx, scope, userID)
 	if lookupErr != nil {
 		return nil, nil, fmt.Errorf("google-workspace: role %s is already assigned at %s but looking up the assignment failed: %w",
