@@ -297,6 +297,27 @@ func TestRoleAssignmentList_PagesAcrossRolePagesAndSplitsLargePagesBetweenRoles(
 	require.Equal(t, "1002:organization", pages[2][0].GetId().GetResource())
 }
 
+func TestRoleAssignmentList_SplitsARolesPageAfterRolesPerListPage(t *testing.T) {
+	api := newFakeDirectoryAPI()
+	var roles []*admin.Role
+	var assignments []*admin.RoleAssignment
+	for i := 0; i < rolesPerListPage+3; i++ {
+		id := int64(5000 + i)
+		roles = append(roles, &admin.Role{RoleId: id, RoleName: fmt.Sprintf("Role %d", i)})
+		assignments = append(assignments, scopedAssignment(int64(60000+i), id, testUserID, "user", ""))
+	}
+	api.rolePages = [][]*admin.Role{roles}
+	api.roles = newFakeRoleAssignmentAPI(assignments...)
+	o := newTestRoleAssignmentBuilder(t, api)
+
+	pages := listAll(t, o)
+	require.Len(t, pages, 2, "one roles page is split once it has listed rolesPerListPage roles")
+	require.Len(t, pages[0], rolesPerListPage)
+	require.Len(t, pages[1], 3)
+	require.Equal(t, "5000:organization", pages[0][0].GetId().GetResource())
+	require.Equal(t, fmt.Sprintf("%d:organization", 5000+rolesPerListPage), pages[1][0].GetId().GetResource())
+}
+
 func TestRoleAssignmentList_CustomerLookupError_IsReturned(t *testing.T) {
 	api := newFakeDirectoryAPI()
 	api.usersStatus = http.StatusInternalServerError

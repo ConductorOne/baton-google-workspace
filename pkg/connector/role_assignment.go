@@ -35,6 +35,9 @@ const (
 	// roleAssignmentsPerPage is a soft cap on the role assignment bindings one List call returns. A role's
 	// bindings are never split, so a page can go over it by one role's worth.
 	roleAssignmentsPerPage = 1000
+	// rolesPerListPage caps the roles one List call lists assignments for. Each role's
+	// assignments are listed in full, so this bounds the API calls and memory of one page.
+	rolesPerListPage = 10
 )
 
 var (
@@ -172,7 +175,8 @@ func (o *roleAssignmentResourceType) List(ctx context.Context, _ *v2.ResourceId,
 
 	var rv []*v2.Resource
 	i := page.Offset
-	for ; i < len(roles.Items) && len(rv) < roleAssignmentsPerPage; i++ {
+	end := min(len(roles.Items), page.Offset+rolesPerListPage)
+	for ; i < end && len(rv) < roleAssignmentsPerPage; i++ {
 		role := roles.Items[i]
 		if role == nil {
 			continue
