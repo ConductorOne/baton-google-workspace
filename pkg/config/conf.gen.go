@@ -12,6 +12,7 @@ type GoogleWorkspace struct {
 	WorkloadIdentityProvider string `mapstructure:"workload-identity-provider"`
 	ServiceAccountEmail string `mapstructure:"service-account-email"`
 	GoogleWorkspaceC1Token string `mapstructure:"google-workspace-c1-token"`
+	UseScopedRoles bool `mapstructure:"use-scoped-roles"`
 }
 
 func (c *GoogleWorkspace) findFieldByTag(tagValue string) (any, bool) {

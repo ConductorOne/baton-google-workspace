@@ -39,6 +39,9 @@ type GoogleWorkspaceClient struct {
 	RoleService             *directoryAdmin.Service
 	RoleProvisioningService *directoryAdmin.Service
 
+	// Directory – org units (read; requested only when scoped roles are enabled)
+	OrgUnitService *directoryAdmin.Service
+
 	// Directory – domains (connector-level)
 	DomainService *directoryAdmin.Service
 
@@ -483,6 +486,45 @@ func (c *GoogleWorkspaceClient) ListRoleAssignments(ctx context.Context, custome
 		return nil, wrapGoogleApiErrorWithContext(err, fmt.Sprintf("failed to list role assignments for role: %s", roleId))
 	}
 	return resp, nil
+}
+
+// ---------------------------------------------------------------------------
+// Org units – read
+// ---------------------------------------------------------------------------
+
+// ListOrgUnits returns every org unit below the root. The API does not paginate it, and
+// type=ALL leaves out the root org unit itself.
+func (c *GoogleWorkspaceClient) ListOrgUnits(ctx context.Context, customerId string) (*directoryAdmin.OrgUnits, error) {
+	if c.OrgUnitService == nil {
+		return nil, errServiceNotAvailable("org unit service")
+	}
+	resp, err := c.OrgUnitService.Orgunits.List(customerId).Type("ALL").Context(ctx).Do()
+	if err != nil {
+		return nil, wrapGoogleApiErrorWithContext(err, "failed to list org units")
+	}
+	return resp, nil
+}
+
+// ---------------------------------------------------------------------------
+// Customer
+// ---------------------------------------------------------------------------
+
+// GetCustomerID returns the customer's immutable ID (C0xxxxxxx), resolving an alias such as
+// my_customer. It reads one user, so it needs only the user scope sync already uses.
+func (c *GoogleWorkspaceClient) GetCustomerID(ctx context.Context, customerId string) (string, error) {
+	if c.UserService == nil {
+		return "", errServiceNotAvailable("user service")
+	}
+	resp, err := c.UserService.Users.List().Customer(customerId).MaxResults(1).Fields("users(customerId)").Context(ctx).Do()
+	if err != nil {
+		return "", wrapGoogleApiErrorWithContext(err, "failed to look up the customer ID")
+	}
+	for _, u := range resp.Users {
+		if u != nil && u.CustomerId != "" {
+			return u.CustomerId, nil
+		}
+	}
+	return "", fmt.Errorf("no user returned a customer ID for customer %s", customerId)
 }
 
 // ---------------------------------------------------------------------------
