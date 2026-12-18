@@ -23,12 +23,13 @@ func bareOrgUnitID(id string) string {
 
 // orgUnitResourceType syncs the org units below the root.
 type orgUnitResourceType struct {
-	client     *gwclient.GoogleWorkspaceClient
-	customerID string
+	client            *gwclient.GoogleWorkspaceClient
+	customerID        string
+	resolveCustomerID customerIDResolver
 }
 
-func newOrgUnitBuilder(client *gwclient.GoogleWorkspaceClient, customerID string) *orgUnitResourceType {
-	return &orgUnitResourceType{client: client, customerID: customerID}
+func newOrgUnitBuilder(client *gwclient.GoogleWorkspaceClient, customerID string, resolveCustomerID customerIDResolver) *orgUnitResourceType {
+	return &orgUnitResourceType{client: client, customerID: customerID, resolveCustomerID: resolveCustomerID}
 }
 
 func (o *orgUnitResourceType) ResourceType(_ context.Context) *v2.ResourceType {
@@ -36,7 +37,7 @@ func (o *orgUnitResourceType) ResourceType(_ context.Context) *v2.ResourceType {
 }
 
 func (o *orgUnitResourceType) List(ctx context.Context, _ *v2.ResourceId, _ rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	customerID, err := o.client.GetCustomerID(ctx, o.customerID)
+	customerID, err := o.resolveCustomerID(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

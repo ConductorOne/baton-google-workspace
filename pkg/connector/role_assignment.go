@@ -126,12 +126,13 @@ func (s roleScope) assignment(principalID string) (*admin.RoleAssignment, error)
 // the GCP and Azure connectors, it emits only bindings that exist: a role at a scope where
 // nobody holds it has no resource, and a binding goes away with its last assignment.
 type roleAssignmentResourceType struct {
-	client     *gwclient.GoogleWorkspaceClient
-	customerID string
+	client            *gwclient.GoogleWorkspaceClient
+	customerID        string
+	resolveCustomerID customerIDResolver
 }
 
-func newRoleAssignmentBuilder(client *gwclient.GoogleWorkspaceClient, customerID string) *roleAssignmentResourceType {
-	return &roleAssignmentResourceType{client: client, customerID: customerID}
+func newRoleAssignmentBuilder(client *gwclient.GoogleWorkspaceClient, customerID string, resolveCustomerID customerIDResolver) *roleAssignmentResourceType {
+	return &roleAssignmentResourceType{client: client, customerID: customerID, resolveCustomerID: resolveCustomerID}
 }
 
 func (o *roleAssignmentResourceType) ResourceType(_ context.Context) *v2.ResourceType {
@@ -153,7 +154,7 @@ func (o *roleAssignmentResourceType) List(ctx context.Context, _ *v2.ResourceId,
 		}
 	}
 
-	customerID, err := o.client.GetCustomerID(ctx, o.customerID)
+	customerID, err := o.resolveCustomerID(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
