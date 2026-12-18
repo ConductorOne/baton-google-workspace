@@ -70,6 +70,10 @@ type GoogleWorkspace struct {
 	// client is lazily initialised on first use via getClient().
 	clientMtx sync.Mutex
 	client    *gwclient.GoogleWorkspaceClient
+
+	// resolvedCustomerID is looked up on first use via getResolvedCustomerID().
+	resolvedCustomerIDMtx sync.Mutex
+	resolvedCustomerID    string
 }
 
 type newService[T any] func(ctx context.Context, opts ...option.ClientOption) (*T, error)
@@ -698,9 +702,9 @@ func (c *GoogleWorkspace) roleAssignmentSyncers(client *gwclient.GoogleWorkspace
 		}
 	}
 	return []connectorbuilder.ResourceSyncerV2{
-		newOrganizationBuilder(client, c.customerID),
-		newOrgUnitBuilder(client, c.customerID),
-		newRoleAssignmentBuilder(client, c.customerID),
+		newOrganizationBuilder(c.getResolvedCustomerID),
+		newOrgUnitBuilder(client, c.customerID, c.getResolvedCustomerID),
+		newRoleAssignmentBuilder(client, c.customerID, c.getResolvedCustomerID),
 	}
 }
 
@@ -822,6 +826,29 @@ func (c *GoogleWorkspace) getClient(ctx context.Context) (*gwclient.GoogleWorksp
 	return c.client, nil
 }
 
+// getResolvedCustomerID returns the immutable customer ID for the configured one, looking it up
+// on first use. Only a successful lookup is kept, so a failed one is tried again on the next call.
+// It is safe to call from multiple goroutines.
+func (c *GoogleWorkspace) getResolvedCustomerID(ctx context.Context) (string, error) {
+	c.resolvedCustomerIDMtx.Lock()
+	defer c.resolvedCustomerIDMtx.Unlock()
+
+	if c.resolvedCustomerID != "" {
+		return c.resolvedCustomerID, nil
+	}
+
+	client, err := c.getClient(ctx)
+	if err != nil {
+		return "", err
+	}
+	id, err := client.GetCustomerID(ctx, c.customerID)
+	if err != nil {
+		return "", fmt.Errorf("google-workspace: failed to resolve customer ID: %w", err)
+	}
+	c.resolvedCustomerID = id
+	return id, nil
+}
+
 func (c *GoogleWorkspace) EventFeeds(ctx context.Context) []connectorbuilder.EventFeed {
 	client, err := c.getClient(ctx)
 	if err != nil {
@@ -913,9 +940,9 @@ func (d *defaultCapabilitiesBuilder) ResourceSyncers(_ context.Context) []connec
 		userBuilder(nil, "", ""),
 		groupBuilder(nil, "", ""),
 		newApplicationResource(nil, "", ""),
-		newOrganizationBuilder(nil, ""),
-		newOrgUnitBuilder(nil, ""),
-		newRoleAssignmentBuilder(nil, ""),
+		newOrganizationBuilder(nil),
+		newOrgUnitBuilder(nil, "", nil),
+		newRoleAssignmentBuilder(nil, "", nil),
 	}
 }
 
