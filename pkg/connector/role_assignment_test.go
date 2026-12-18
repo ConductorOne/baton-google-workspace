@@ -228,11 +228,14 @@ func TestRoleAssignmentList_CachesAssignmentsForGrants(t *testing.T) {
 		scopedAssignment(12, scopableRoleID, "222", "user", testOrgUnitA),
 	)
 	o := newTestRoleAssignmentBuilder(t, api)
-	attrs := rs.SyncOpAttrs{Session: newFakeSessionStore()}
+	ss := newFakeSessionStore()
+	attrs := rs.SyncOpAttrs{Session: ss}
 	res, _, err := o.List(context.Background(), nil, attrs)
 	require.NoError(t, err)
 	require.Len(t, res, 2)
 	calls := len(api.roles.listQueries)
+	require.Equal(t, 0, ss.reads, "List only writes the cache")
+	require.Equal(t, 1, ss.writes, "one write per role with assignments; the 2 roles without any write nothing")
 
 	for _, r := range res {
 		grants, _, err := o.Grants(context.Background(), r, attrs)
@@ -240,6 +243,22 @@ func TestRoleAssignmentList_CachesAssignmentsForGrants(t *testing.T) {
 		require.Len(t, grants, 1)
 	}
 	require.Equal(t, calls, len(api.roles.listQueries), "Grants must read the assignments List cached")
+	require.Equal(t, len(res), ss.reads, "one session read per binding")
+	require.Equal(t, 1, ss.writes, "Grants must not rewrite the cache")
+}
+
+func TestRoleAssignmentGrants_BindingNotInCache_ListsRoleAgain(t *testing.T) {
+	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
+	o := newTestRoleAssignmentBuilder(t, api)
+	attrs := rs.SyncOpAttrs{Session: newFakeSessionStore()}
+	_, _, err := o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001:organization"), attrs)
+	require.NoError(t, err)
+	require.Equal(t, 1, len(api.roles.listQueries))
+
+	grants, _, err := o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001:org_unit:03phnone"), attrs)
+	require.NoError(t, err)
+	require.Empty(t, grants, "a scope the role isn't held at has no grants")
+	require.Equal(t, 2, len(api.roles.listQueries), "List never emits such a binding, so a cache miss lists the role again")
 }
 
 func TestRoleAssignmentList_OrgUnitMissingFromList_KeepsBinding(t *testing.T) {
@@ -319,10 +338,6 @@ func TestRoleAssignmentGrants_ReturnsAssignmentsAtTheBindingScopeOnly(t *testing
 	require.NoError(t, err)
 	require.Len(t, grants, 1)
 	require.Equal(t, "11", grants[0].GetId())
-
-	grants, _, err = o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001:org_unit:03phnone"), attrs)
-	require.NoError(t, err)
-	require.Empty(t, grants)
 
 	require.Equal(t, 1, len(api.roles.listQueries), "the role's bindings must share one listing through the session cache")
 
