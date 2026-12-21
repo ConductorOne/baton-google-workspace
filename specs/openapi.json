@@ -441,7 +441,7 @@
               "minimum": 1,
               "maximum": 200
             },
-            "description": "Maximum number of results to return.\n\nConnector: Always 100."
+            "description": "Maximum number of results to return.\n\nConnector: ListRoleAssignments: 200. ListRoleAssignmentsForUser: 100."
           },
           {
             "name": "pageToken",
