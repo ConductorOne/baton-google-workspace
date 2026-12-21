@@ -69,7 +69,7 @@ baton resources
 | Users                   | Workspace users via the Directory API (status, emails, name, org unit, manager, recovery details, custom-schema values)               |
 | Groups                  | Google Groups with a `member` entitlement for membership                                                                              |
 | Roles                   | Admin roles via the Directory API role-management endpoints, with a `member` entitlement for role assignment                          |
-| Organization, Org Units, Role Assignments | Only with `--use-scoped-roles`: the Workspace account, its org units below the root (a role on the root org unit `/` is an organization-wide assignment), and a scope binding per role and scope that someone holds the role at (`<roleId>:organization` or `<roleId>:org_unit:<orgUnitId>`) with an `assigned` entitlement. Roles then have no `member` entitlement |
+| Organization, Org Units, Role Assignments | Only with `--use-scoped-roles`: the Workspace account, its org units below the root (a role on the root org unit `/` is an organization-wide assignment), and a scope binding per role and scope that someone holds the role at (`<roleId>-<customerId>` or `<roleId>-<orgUnitId>`) with an `assigned` entitlement. Roles then have no `member` entitlement |
 | Enterprise Applications | SAML/OIDC apps (Cloud Identity API) and OAuth apps (per-user token listing), with an assignment entitlement. Read-only (no provision) |
 
 `baton-google-workspace` supports the following provisioning operations:
