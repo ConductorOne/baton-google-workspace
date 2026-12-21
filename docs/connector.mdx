@@ -22,6 +22,9 @@ This page covers the Google Workspace **connector**, which syncs and provisions 
 | Groups | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |
 | Roles | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |
 | Enterprise Applications | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
+| Organization (with [scoped roles](#scoped-roles)) | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
+| Org Units (with [scoped roles](#scoped-roles)) | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
+| Role Assignments (with [scoped roles](#scoped-roles)) | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |
 
 The Google Workspace connector supports [automatic account provisioning and deprovisioning](/product/admin/account-provisioning).
 
@@ -58,15 +61,21 @@ With **Use scoped roles** turned on, C1 shows where each admin role applies:
 - The top-level organizational unit (`/`) has no Org Unit resource. Google doesn't treat it as a separate scope: a role assigned on `/` is stored as a role for the whole organization, so it appears, and is requested, as a role assignment on the Organization.
 - A **Role Assignment** resource for each role at each scope where at least one user or group holds it, such as `Help Desk Admin (whole organization)` or `Help Desk Admin (/Sales/EMEA)`. Each has an **assigned** entitlement.
 
-Role Assignment resources exist only where the role is assigned. A role at a scope where nobody holds it has no resource in C1, so it can't be requested there until it's assigned in the Google Admin console and the next sync picks it up. Google rejects a role at an organizational unit if any of its privileges can't be limited to an organizational unit; assign such roles for the whole organization.
+Google rejects a role at an organizational unit if any of its privileges can't be limited to an organizational unit, and always rejects the Super Admin role there; assign such roles for the whole organization.
 
 Each grant of a role assignment is exactly one role assignment in Google Workspace:
 
-- **Granting** creates the assignment at that scope. If the user already holds the role at that scope, the grant succeeds without a change. Google allows one assignment per user, role and scope; if the existing one is time-limited, it still expires.
-- **Revoking** removes only the assignment at that scope. The user's assignments of the role at other scopes stay in place and stay visible as separate grants.
+- **Granting** creates the assignment at that scope. If the user already holds the role at that scope, the grant succeeds without a change, and the existing assignment keeps any expiry or condition it has.
+- **Revoking** removes the user's assignment at that scope, including one with a condition. The user's assignments of the role at other scopes stay in place and stay visible as separate grants.
+- Assignments with a condition, such as Groups Editor limited to security groups, appear as grants with the condition in the grant's details. Grants made from C1 never have a condition.
 - Roles held through a group appear as the group's grants, and expand to the group's members. Granting or revoking a role for a group from C1 isn't supported.
 
 Scoped roles replace the roles' **member** entitlements: roles still sync, but without entitlements or grants of their own. Turning the setting on removes the existing role memberships from C1 and replaces them with role assignment grants on the next sync, and turning it off does the reverse. Access requests and reviews of role membership don't carry over.
+
+Before turning scoped roles on:
+
+- Review time-bound role membership grants in C1, and any grants with a scheduled revocation. When their **member** entitlements leave C1, the Google assignments stay in place, and C1 no longer revokes them when they expire. Revoke them first, or plan to remove them in the Google Admin console, and request them again as role assignments once the setting is on.
+- Update policies and access profiles that refer to role **member** entitlements to use role assignment entitlements.
 
 Scoped roles need the `admin.directory.orgunit.readonly` scope in addition to the role scopes. If it's missing, the sync fails with an error that names it rather than dropping the role assignments.
 

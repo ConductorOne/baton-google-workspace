@@ -477,7 +477,7 @@ func (c *GoogleWorkspaceClient) ListRoleAssignments(ctx context.Context, custome
 	if c.RoleService == nil {
 		return nil, errServiceNotAvailable("role service")
 	}
-	r := c.RoleService.RoleAssignments.List(customerId).RoleId(roleId).MaxResults(100)
+	r := c.RoleService.RoleAssignments.List(customerId).RoleId(roleId).MaxResults(200)
 	if pageToken != "" {
 		r = r.PageToken(pageToken)
 	}
