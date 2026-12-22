@@ -167,26 +167,13 @@ func (o *roleAssignmentResourceType) ResourceType(_ context.Context) *v2.Resourc
 	return resourceTypeRoleAssignment
 }
 
-// roleAssignmentPage is the List page token: the roles page being read, the last role on it
-// already returned, and that role's position. Each List call reads the roles page again, so
-// it resumes after the last role by ID: a role created or deleted mid-sync can shift the
-// positions. The position is the fallback when that role is gone.
+// roleAssignmentPage is the List page token: the roles page being read and the IDs of the roles
+// on it already returned. Each List call reads the roles page again, and a role created or
+// deleted mid-sync shifts the others, so positions can't say which roles are left; IDs can.
+// A roles page has at most 100 roles, so the list stays small.
 type roleAssignmentPage struct {
-	RolesPageToken string `json:"t,omitempty"`
-	LastRoleID     string `json:"r,omitempty"`
-	Offset         int    `json:"o,omitempty"`
-}
-
-// resumeAt returns the index of the first role on the page not yet returned.
-func (p roleAssignmentPage) resumeAt(roles []*admin.Role) int {
-	if p.LastRoleID != "" {
-		for i, r := range roles {
-			if r != nil && strconv.FormatInt(r.RoleId, 10) == p.LastRoleID {
-				return i + 1
-			}
-		}
-	}
-	return min(p.Offset, len(roles))
+	RolesPageToken string   `json:"t,omitempty"`
+	Done           []string `json:"d,omitempty"`
 }
 
 func (o *roleAssignmentResourceType) List(ctx context.Context, _ *v2.ResourceId, attrs rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
@@ -216,18 +203,28 @@ func (o *roleAssignmentResourceType) List(ctx context.Context, _ *v2.ResourceId,
 		}
 	}
 
+	done := make(map[string]bool, len(page.Done))
+	for _, id := range page.Done {
+		done[id] = true
+	}
 	var rv []*v2.Resource
-	start := page.resumeAt(roles.Items)
-	i := start
-	end := min(len(roles.Items), start+rolesPerListPage)
-	lastRoleID := ""
-	for ; i < end && len(rv) < roleAssignmentsPerPage; i++ {
-		role := roles.Items[i]
+	listed := 0
+	remaining := false
+	for _, role := range roles.Items {
 		if role == nil {
 			continue
 		}
 		roleID := strconv.FormatInt(role.RoleId, 10)
-		lastRoleID = roleID
+		if done[roleID] {
+			continue
+		}
+		if listed == rolesPerListPage || len(rv) >= roleAssignmentsPerPage {
+			remaining = true
+			break
+		}
+		listed++
+		done[roleID] = true
+		page.Done = append(page.Done, roleID)
 		byScope, err := o.loadRoleAssignments(ctx, attrs.Session, roleID)
 		if err != nil {
 			return nil, nil, err
@@ -239,8 +236,8 @@ func (o *roleAssignmentResourceType) List(ctx context.Context, _ *v2.ResourceId,
 		rv = append(rv, bindings...)
 	}
 
-	next := roleAssignmentPage{RolesPageToken: page.RolesPageToken, LastRoleID: lastRoleID, Offset: i}
-	if i >= len(roles.Items) {
+	next := page
+	if !remaining {
 		if roles.NextPageToken == "" {
 			return rv, nil, nil
 		}
