@@ -26,6 +26,9 @@ import (
 
 const (
 	roleMemberEntitlement = "member"
+	// roleScopeCustomer is the organization-wide scope. Grant always creates assignments at
+	// this scope.
+	roleScopeCustomer = "CUSTOMER"
 )
 
 type roleResourceType struct {
@@ -87,6 +90,10 @@ func (o *roleResourceType) Entitlements(ctx context.Context, resource *v2.Resour
 	member.Description = fmt.Sprintf("Has the %s role in Google Workspace", resource.DisplayName)
 	member.Annotations = annos
 	member.DisplayName = fmt.Sprintf("%s Role Member", resource.DisplayName)
+	// Only directory-verified system roles can carry prebuilt role duties.
+	if resource.GetProfile().GetFields()[roleProfileIsSystemRole].GetBoolValue() {
+		sdkEntitlement.WithDuties(roleDutyMappingsFor(resource.DisplayName)...)(member)
+	}
 	return []*v2.Entitlement{member}, nil, nil
 }
 
@@ -161,10 +168,13 @@ func roleBuilder(client *gwclient.GoogleWorkspaceClient, customerId string) *rol
 	}
 }
 
+const roleProfileIsSystemRole = "is_system_role"
+
 func roleProfile(role *admin.Role) map[string]interface{} {
 	profile := make(map[string]interface{})
 	profile["role_id"] = role.RoleId
 	profile["role_name"] = role.RoleName
+	profile[roleProfileIsSystemRole] = role.IsSystemRole
 	return profile
 }
 
@@ -183,16 +193,16 @@ func (o *roleResourceType) Grant(ctx context.Context, principal *v2.Resource, en
 	assignment, err := o.client.InsertRoleAssignment(ctx, o.customerId, &admin.RoleAssignment{
 		AssignedTo: principal.GetId().GetResource(),
 		RoleId:     tempRoleId,
-		ScopeType:  "CUSTOMER",
+		ScopeType:  roleScopeCustomer,
 	})
 	if err != nil {
-		gerr := &googleapi.Error{}
-		if errors.As(err, &gerr) && gerr.Code == http.StatusConflict {
-			// We don't need to do anything here, the user is already a member of the role
-			// We unfortunately can't get the role assignment to return as a grant, so we just return nil
-			return nil, nil, nil
+		if !isGoogleAPIStatus(err, http.StatusConflict) {
+			return nil, nil, err
 		}
-		return nil, nil, err
+		// Google returns 409 only when the user already holds the role at CUSTOMER scope, the
+		// scope Grant creates. No grant ID is returned: Revoke finds the assignment by role
+		// and user, not by ID.
+		return nil, annotations.New(&v2.GrantAlreadyExists{}), nil
 	}
 
 	grant := sdkGrant.NewGrant(entitlement.Resource, roleMemberEntitlement, principal.GetId())
@@ -208,21 +218,137 @@ func (o *roleResourceType) Revoke(ctx context.Context, grant *v2.Grant) (annotat
 		return nil, uhttp.WrapErrors(codes.InvalidArgument, "user principal is required")
 	}
 	l := ctxzap.Extract(ctx)
+	roleID := grant.GetEntitlement().GetResource().GetId().GetResource()
+	userID := grant.GetPrincipal().GetId().GetResource()
 
-	err := o.client.DeleteRoleAssignment(ctx, o.customerId, grant.Id)
+	if !isRoleAssignmentID(grant.GetId()) {
+		// C1 sends a placeholder instead of a real grant ID when it has none on file: an empty
+		// string, sdkGrant.UnknownGrantId, or a random KSUID (real IDs are int64). Revoke
+		// doesn't need the ID, but how often this happens is worth tracking.
+		l.Info("google-workspace: revoke request has no role assignment ID",
+			zap.String("role_id", roleID),
+			zap.String(argUserID, userID),
+			zap.String("grant_id", grant.GetId()))
+	}
+
+	// Revoke goes by role and user, never by grant.Id. The c1z keeps one grant per user and
+	// role, so when the user holds the role at several scopes, the ID C1 has on file can
+	// name any of those assignments, including an org-unit one C1 didn't create. Grant only
+	// creates CUSTOMER-scoped assignments, so that is the only scope Revoke removes.
+	assignments, err := o.directUserRoleAssignments(ctx, roleID, userID)
 	if err != nil {
-		gerr := &googleapi.Error{}
-		if errors.As(err, &gerr) && gerr.Code == http.StatusNotFound {
-			// This should only hit if someone double-revokes, but I'd rather we log something about it
-			l.Info("google-workspace-v2: role member is being deleted but doesn't exist",
-				zap.String("group_id", grant.Entitlement.Resource.Id.Resource),
-				zap.String(argUserID, grant.Principal.GetId().GetResource()))
-			return nil, nil
+		if isUnknownUserID(err) {
+			// Google doesn't recognize the user ID at all, so the user holds no role. A user
+			// deleted recently still resolves: the lookup succeeds with no assignments.
+			l.Info("google-workspace: user to revoke the role from is unknown to Google",
+				zap.String("role_id", roleID),
+				zap.String(argUserID, userID))
+			return annotations.New(&v2.GrantAlreadyRevoked{}), nil
 		}
 		return nil, err
 	}
+	if len(assignments) == 0 {
+		l.Debug("google-workspace: role assignment to revoke does not exist",
+			zap.String("role_id", roleID),
+			zap.String(argUserID, userID))
+		return annotations.New(&v2.GrantAlreadyRevoked{}), nil
+	}
+	target := customerScopedAssignment(assignments)
+	if target == nil {
+		return nil, orgUnitOnlyError(assignments, roleID, userID)
+	}
 
+	targetID := strconv.FormatInt(target.RoleAssignmentId, 10)
+	if len(assignments) > 1 {
+		// Org-unit assignments are left in place, so the next sync still reports the user as
+		// a member of the role.
+		l.Info("google-workspace: revoking the CUSTOMER-scoped role assignment; the user keeps other assignments of the role",
+			zap.String("role_id", roleID),
+			zap.String(argUserID, userID),
+			zap.String("role_assignment_id", targetID),
+			zap.Strings("remaining_role_assignment_ids", otherAssignmentIDs(assignments, target)))
+	}
+	err = o.client.DeleteRoleAssignment(ctx, o.customerId, targetID)
+	if err != nil {
+		if isGoogleAPIStatus(err, http.StatusNotFound) {
+			return annotations.New(&v2.GrantAlreadyRevoked{}), nil
+		}
+		return nil, err
+	}
 	return nil, nil
+}
+
+// orgUnitOnlyError is returned when the user holds the role only through org-unit
+// assignments. C1 can't tell those apart from the organization-wide assignment it grants, and
+// none of them is what Grant created, so Revoke leaves them to an admin.
+func orgUnitOnlyError(assignments []*admin.RoleAssignment, roleID, userID string) error {
+	descs := make([]string, 0, len(assignments))
+	for _, a := range assignments {
+		descs = append(descs, fmt.Sprintf("%d (%s)", a.RoleAssignmentId, a.ScopeType))
+	}
+	return uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf(
+		"google-workspace: cannot revoke role %s from user %s: the user holds it only through org-unit assignments (%s) "+
+			"and this connector revokes only the organization-wide assignment; remove them in the Google Admin console",
+		roleID, userID, strings.Join(descs, ", ")))
+}
+
+// isUnknownUserID reports whether a role assignment lookup by userKey failed because Google
+// doesn't recognize the user ID: it answers with 400 "Invalid User Id", not 404.
+func isUnknownUserID(err error) bool {
+	gerr := &googleapi.Error{}
+	return errors.As(err, &gerr) && gerr.Code == http.StatusBadRequest &&
+		strings.EqualFold(strings.TrimSpace(gerr.Message), "Invalid User Id")
+}
+
+func customerScopedAssignment(assignments []*admin.RoleAssignment) *admin.RoleAssignment {
+	for _, a := range assignments {
+		if strings.EqualFold(a.ScopeType, roleScopeCustomer) {
+			return a
+		}
+	}
+	return nil
+}
+
+func otherAssignmentIDs(assignments []*admin.RoleAssignment, except *admin.RoleAssignment) []string {
+	ids := make([]string, 0, len(assignments))
+	for _, a := range assignments {
+		if a != except {
+			ids = append(ids, strconv.FormatInt(a.RoleAssignmentId, 10))
+		}
+	}
+	return ids
+}
+
+// directUserRoleAssignments returns the assignments of roleID held by userID directly. An
+// assignment the user inherits through a group is left out: sync models it as the group's
+// grant, and removing it would revoke the role from every member of that group.
+func (o *roleResourceType) directUserRoleAssignments(ctx context.Context, roleID, userID string) ([]*admin.RoleAssignment, error) {
+	var rv []*admin.RoleAssignment
+	pageToken := ""
+	for {
+		resp, err := o.client.ListRoleAssignmentsForUser(ctx, o.customerId, userID, pageToken)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range resp.Items {
+			if a == nil || strconv.FormatInt(a.RoleId, 10) != roleID || a.AssignedTo != userID {
+				continue
+			}
+			if a.AssigneeType != "" && !strings.EqualFold(a.AssigneeType, "user") {
+				continue
+			}
+			rv = append(rv, a)
+		}
+		if resp.NextPageToken == "" {
+			return rv, nil
+		}
+		pageToken = resp.NextPageToken
+	}
+}
+
+func isRoleAssignmentID(id string) bool {
+	_, err := strconv.ParseInt(id, 10, 64)
+	return err == nil
 }
 
 func (o *roleResourceType) Get(ctx context.Context, resourceId *v2.ResourceId, parentResourceId *v2.ResourceId) (*v2.Resource, annotations.Annotations, error) {

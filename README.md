@@ -78,7 +78,7 @@ baton resources
 | Create/Delete user            | Directory API `users.insert` / `users.delete`                       |
 | Delete group                  | Directory API `groups.delete` (group creation is the `create_group` connector action, below) |
 | Grant/Revoke group membership | Directory API `members.insert` / `members.delete`                   |
-| Grant/Revoke role assignment  | Directory API `roleAssignments.insert` / `roleAssignments.delete`   |
+| Grant/Revoke role assignment  | Directory API `roleAssignments.insert` / `roleAssignments.list` (by `userKey`, for Revoke) / `roleAssignments.delete` |
 
 ## Connector actions
 

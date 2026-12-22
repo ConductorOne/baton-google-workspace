@@ -57,7 +57,7 @@ jobs:
           domain="${BASE_EMAIL#*@}"
           printf 'email=%s-%s-%s@%s\n' "${local_part:0:32}" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$domain" >> "$GITHUB_OUTPUT"
       - name: Test account provisioning
-        uses: ConductorOne/github-workflows/actions/account-provisioning@v3
+        uses: ConductorOne/github-workflows/actions/account-provisioning@v4
         with:
           connector: ./baton-google-workspace
           account-email: "${{ steps.provisioning_identity.outputs.email }}"
