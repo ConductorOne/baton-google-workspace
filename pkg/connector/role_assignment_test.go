@@ -438,6 +438,50 @@ func TestRoleAssignmentList_RoleAddedMidSync_SkipsNoRole(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("%d-%s", 5000+rolesPerListPage, testRealCustomerID), second[0].GetId().GetResource())
 }
 
+// A role deleted between List calls shifts the roles after it. The last role returned is gone,
+// so its successor must still be listed.
+func TestRoleAssignmentList_LastReturnedRoleDeletedMidSync_SkipsNoRole(t *testing.T) {
+	api := newFakeDirectoryAPI()
+	var roles []*admin.Role
+	var assignments []*admin.RoleAssignment
+	for i := 0; i < rolesPerListPage+3; i++ {
+		id := int64(5000 + i)
+		roles = append(roles, &admin.Role{RoleId: id, RoleName: fmt.Sprintf("Role %d", i)})
+		assignments = append(assignments, scopedAssignment(int64(60000+i), id, testUserID, "user", ""))
+	}
+	api.rolePages = [][]*admin.Role{roles}
+	api.roles = newFakeRoleAssignmentAPI(assignments...)
+	o := newTestRoleAssignmentBuilder(t, api)
+
+	first, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	require.NoError(t, err)
+	require.Len(t, first, rolesPerListPage)
+
+	// Delete the last role returned, and one before it.
+	api.mu.Lock()
+	var kept []*admin.Role
+	for _, r := range roles {
+		if r.RoleId != 5000+rolesPerListPage-1 && r.RoleId != 5003 {
+			kept = append(kept, r)
+		}
+	}
+	api.rolePages = [][]*admin.Role{kept}
+	api.mu.Unlock()
+
+	second, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{PageToken: pagination.Token{Token: results.NextPageToken}})
+	require.NoError(t, err)
+	require.Nil(t, results)
+	var ids []string
+	for _, r := range second {
+		ids = append(ids, r.GetId().GetResource())
+	}
+	require.Equal(t, []string{
+		fmt.Sprintf("%d-%s", 5000+rolesPerListPage, testRealCustomerID),
+		fmt.Sprintf("%d-%s", 5000+rolesPerListPage+1, testRealCustomerID),
+		fmt.Sprintf("%d-%s", 5000+rolesPerListPage+2, testRealCustomerID),
+	}, ids)
+}
+
 func TestRoleAssignmentList_CustomerLookupError_IsReturned(t *testing.T) {
 	api := newFakeDirectoryAPI()
 	api.usersStatus = http.StatusInternalServerError
