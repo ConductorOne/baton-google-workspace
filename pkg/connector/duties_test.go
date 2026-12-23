@@ -22,7 +22,7 @@ func roleEntitlements(t *testing.T, roleID, roleName string) []*v2.Entitlement {
 	res, err := rs.NewRoleResource(roleName, resourceTypeRole, roleID, nil,
 		rs.WithResourceProfile(roleProfile(&directoryAdmin.Role{RoleName: roleName, IsSystemRole: true})))
 	require.NoError(t, err)
-	ents, _, err := (&roleResourceType{resourceType: resourceTypeRole}).Entitlements(context.Background(), res, rs.SyncOpAttrs{})
+	ents, _, err := (&roleResourceType{resourceType: resourceTypeRole}).Entitlements(context.Background(), res, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	return ents
 }
@@ -142,12 +142,12 @@ func TestRoleEntitlements_DirectorySystemFlag(t *testing.T) {
 	require.NoError(t, err)
 	builder := roleBuilder(&gwclient.GoogleWorkspaceClient{RoleService: service}, "customer", false)
 
-	resources, _, err := builder.List(ctx, nil, rs.SyncOpAttrs{})
+	resources, _, err := builder.List(ctx, nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, resources, 4)
 	for _, resource := range resources {
 		id := resource.GetId().GetResource()
-		ents, _, err := builder.Entitlements(ctx, resource, rs.SyncOpAttrs{})
+		ents, _, err := builder.Entitlements(ctx, resource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 		require.NoError(t, err)
 		require.Len(t, ents, 1)
 		require.Equal(t, "role:"+id+":member", ents[0].GetId())
@@ -165,7 +165,7 @@ func TestRoleEntitlements_DirectorySystemFlag(t *testing.T) {
 	// Previously synced resources lack is_system_role until they are listed again.
 	legacy, err := rs.NewRoleResource(roleNameSuperAdmin, resourceTypeRole, "105", nil)
 	require.NoError(t, err)
-	ents, _, err := builder.Entitlements(ctx, legacy, rs.SyncOpAttrs{})
+	ents, _, err := builder.Entitlements(ctx, legacy, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, ents, 1)
 	require.Empty(t, dutiesOf(t, ents[0]))

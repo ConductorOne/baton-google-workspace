@@ -19,11 +19,7 @@ import (
 	sdkGrant "github.com/conductorone/baton-sdk/pkg/types/grant"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/types/sessions"
-	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
 	admin "google.golang.org/api/admin/directory/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -183,7 +179,7 @@ func listAll(t *testing.T, o *roleAssignmentResourceType) [][]*v2.Resource {
 	var pages [][]*v2.Resource
 	token := ""
 	for i := 0; i < 100; i++ {
-		res, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{PageToken: pagination.Token{Token: token}})
+		res, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore(), PageToken: pagination.Token{Token: token}})
 		require.NoError(t, err)
 		pages = append(pages, res)
 		if results == nil || results.NextPageToken == "" {
@@ -255,7 +251,7 @@ func TestRoleAssignmentList_BindingIDsMatchTheIDsC1Builds(t *testing.T) {
 		scopedAssignment(12, scopableRoleID, testUserID, "user", testOrgUnitB),
 	)
 	o := newTestRoleAssignmentBuilder(t, api)
-	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, res, 2)
 	for _, r := range res {
@@ -264,7 +260,7 @@ func TestRoleAssignmentList_BindingIDsMatchTheIDsC1Builds(t *testing.T) {
 		c1ID := trait.GetRoleId().GetResource() + "-" + trait.GetScopeResourceId().GetResource()
 		require.Equal(t, c1ID, r.GetId().GetResource())
 
-		ents, _, err := o.Entitlements(context.Background(), r, rs.SyncOpAttrs{})
+		ents, _, err := o.Entitlements(context.Background(), r, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 		require.NoError(t, err)
 		require.Equal(t, "role_assignment:"+c1ID+":assigned", ents[0].GetId())
 	}
@@ -324,7 +320,7 @@ func TestRoleAssignmentGrants_BindingNotInCache_ListsRoleAgain(t *testing.T) {
 func TestRoleAssignmentList_OrgUnitMissingFromList_KeepsBinding(t *testing.T) {
 	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", "03phgone"))
 	o := newTestRoleAssignmentBuilder(t, api)
-	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.Equal(t, "1001-03phgone", res[0].GetId().GetResource())
@@ -423,7 +419,7 @@ func TestRoleAssignmentList_RoleAddedMidSync_SkipsNoRole(t *testing.T) {
 	api.roles = newFakeRoleAssignmentAPI(assignments...)
 	o := newTestRoleAssignmentBuilder(t, api)
 
-	first, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	first, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, first, rolesPerListPage)
 
@@ -431,7 +427,7 @@ func TestRoleAssignmentList_RoleAddedMidSync_SkipsNoRole(t *testing.T) {
 	api.rolePages = [][]*admin.Role{append([]*admin.Role{{RoleId: 4999, RoleName: "New role"}}, roles...)}
 	api.mu.Unlock()
 
-	second, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{PageToken: pagination.Token{Token: results.NextPageToken}})
+	second, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore(), PageToken: pagination.Token{Token: results.NextPageToken}})
 	require.NoError(t, err)
 	require.Nil(t, results)
 	require.Len(t, second, 3)
@@ -453,7 +449,7 @@ func TestRoleAssignmentList_LastReturnedRoleDeletedMidSync_SkipsNoRole(t *testin
 	api.roles = newFakeRoleAssignmentAPI(assignments...)
 	o := newTestRoleAssignmentBuilder(t, api)
 
-	first, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	first, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, first, rolesPerListPage)
 
@@ -468,7 +464,7 @@ func TestRoleAssignmentList_LastReturnedRoleDeletedMidSync_SkipsNoRole(t *testin
 	api.rolePages = [][]*admin.Role{kept}
 	api.mu.Unlock()
 
-	second, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{PageToken: pagination.Token{Token: results.NextPageToken}})
+	second, results, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore(), PageToken: pagination.Token{Token: results.NextPageToken}})
 	require.NoError(t, err)
 	require.Nil(t, results)
 	var ids []string
@@ -486,7 +482,7 @@ func TestRoleAssignmentList_CustomerLookupError_IsReturned(t *testing.T) {
 	api := newFakeDirectoryAPI()
 	api.usersStatus = http.StatusInternalServerError
 	o := newTestRoleAssignmentBuilder(t, api)
-	_, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	_, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.Error(t, err)
 }
 
@@ -543,31 +539,28 @@ func (failingSessionStore) SetMany(context.Context, map[string][]byte, ...sessio
 	return errors.New("session store unavailable")
 }
 
-// A session store that keeps failing costs a role listing per binding: the first failure is
-// a Warn, later ones Debug.
-func TestRoleAssignmentGrants_FailingSessionStore_WarnsOnce(t *testing.T) {
-	api := newFakeDirectoryAPI(
-		scopedAssignment(11, scopableRoleID, testUserID, "user", ""),
-		scopedAssignment(12, scopableRoleID, testUserID, "user", testOrgUnitA),
-	)
+// A failing session store is an error, not a reason to list the role once per binding.
+func TestRoleAssignment_FailingSessionStore_IsAnError(t *testing.T) {
+	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
 	o := newTestRoleAssignmentBuilder(t, api)
-	core, logs := observer.New(zapcore.DebugLevel)
-	ctx := ctxzap.ToContext(context.Background(), zap.New(core))
 	attrs := rs.SyncOpAttrs{Session: failingSessionStore{newFakeSessionStore()}}
 
-	res, _, err := o.List(ctx, nil, attrs)
-	require.NoError(t, err)
-	require.Len(t, res, 2)
-	for _, r := range res {
-		grants, _, err := o.Grants(ctx, r, attrs)
-		require.NoError(t, err)
-		require.Len(t, grants, 1)
-	}
+	_, _, err := o.List(context.Background(), nil, attrs)
+	require.ErrorContains(t, err, "failed to cache role assignments")
 
-	warns := logs.FilterLevelExact(zapcore.WarnLevel).All()
-	require.Len(t, warns, 1)
-	require.Contains(t, warns[0].Message, "later session store failures are logged at debug")
-	require.NotEmpty(t, logs.FilterLevelExact(zapcore.DebugLevel).FilterMessageSnippet("reading cached role assignments failed").All())
+	_, _, err = o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001-"+testRealCustomerID), attrs)
+	require.ErrorContains(t, err, "failed to read cached role assignments")
+}
+
+// A missing cache entry, as in a targeted sync, lists the role's assignments.
+func TestRoleAssignmentGrants_CacheMiss_ListsTheRole(t *testing.T) {
+	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
+	o := newTestRoleAssignmentBuilder(t, api)
+
+	grants, _, err := o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001-"+testRealCustomerID), rs.SyncOpAttrs{Session: newFakeSessionStore()})
+	require.NoError(t, err)
+	require.Len(t, grants, 1)
+	require.Equal(t, 1, len(api.roles.listQueries))
 }
 
 // A condition is per assignment, so it goes on the grant's metadata.
@@ -612,17 +605,6 @@ func TestRoleAssignmentGrant_ConditionalAssignmentExists_ReturnsAlreadyExists(t 
 	require.True(t, annos.Contains(&v2.GrantAlreadyExists{}))
 	require.Len(t, grants, 1)
 	require.Equal(t, "11", grants[0].GetId())
-}
-
-func TestRoleAssignmentGrants_WithoutSession_ListsEachTime(t *testing.T) {
-	api := newFakeDirectoryAPI(scopedAssignment(11, scopableRoleID, testUserID, "user", ""))
-	o := newTestRoleAssignmentBuilder(t, api)
-	for i := 0; i < 2; i++ {
-		grants, _, err := o.Grants(context.Background(), roleAssignmentResourceForTest(t, "1001-"+testRealCustomerID), rs.SyncOpAttrs{})
-		require.NoError(t, err)
-		require.Len(t, grants, 1)
-	}
-	require.Equal(t, 2, len(api.roles.listQueries))
 }
 
 func TestRoleAssignmentGrants_ListError_IsReturned(t *testing.T) {
@@ -797,7 +779,7 @@ func TestRoleAssignmentRevoke_PlaceholderGrantID_NoAssignmentAtScope_ReportsAlre
 
 func TestOrgUnitList_StripsIDPrefixAndParentsTopLevelUnitsToOrganization(t *testing.T) {
 	o := newTestOrgUnitBuilder(t, newFakeDirectoryAPI())
-	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, res, 2)
 	require.Equal(t, testOrgUnitA, res[0].GetId().GetResource())
@@ -811,13 +793,22 @@ func TestRoleBuilder_ScopedRoles_HasNoMemberEntitlementOrGrants(t *testing.T) {
 	o := roleBuilder(newTestScopedClient(t, api), testCustomerID, true)
 	role := &v2.Resource{Id: &v2.ResourceId{ResourceType: resourceTypeRole.Id, Resource: "1001"}}
 
-	ents, _, err := o.Entitlements(context.Background(), role, rs.SyncOpAttrs{})
+	ents, _, err := o.Entitlements(context.Background(), role, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Empty(t, ents)
-	grants, _, err := o.Grants(context.Background(), role, rs.SyncOpAttrs{})
+	grants, _, err := o.Grants(context.Background(), role, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Empty(t, grants)
 	require.Zero(t, len(api.roles.listQueries))
+
+	// The SDK skips both calls; the flat model's shared role type stays unannotated.
+	skip := &v2.SkipEntitlementsAndGrants{}
+	scopedAnnos := annotations.Annotations(o.ResourceType(context.Background()).GetAnnotations())
+	require.True(t, scopedAnnos.Contains(skip))
+	flatAnnos := annotations.Annotations(roleBuilder(newTestScopedClient(t, api), testCustomerID, false).ResourceType(context.Background()).GetAnnotations())
+	require.False(t, flatAnnos.Contains(skip))
+	sharedAnnos := annotations.Annotations(resourceTypeRole.GetAnnotations())
+	require.False(t, sharedAnnos.Contains(skip))
 }
 
 func TestRoleAssignmentSyncers_MissingOrgUnitScope_FailInsteadOfDisappearing(t *testing.T) {
@@ -828,7 +819,7 @@ func TestRoleAssignmentSyncers_MissingOrgUnitScope_FailInsteadOfDisappearing(t *
 	syncers := c.roleAssignmentSyncers(client)
 	require.Len(t, syncers, 3)
 	for _, s := range syncers {
-		_, _, err := s.List(context.Background(), nil, rs.SyncOpAttrs{})
+		_, _, err := s.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 		require.Error(t, err)
 		require.Equal(t, codes.PermissionDenied, status.Code(err))
 		require.Contains(t, err.Error(), admin.AdminDirectoryOrgunitReadonlyScope)
@@ -886,7 +877,7 @@ func TestRoleAssignmentGrant_ConflictWithoutDirectAssignment_IsFailedPreconditio
 
 	grants, annos, err := o.Grant(context.Background(), testUserPrincipal(), scopedEntitlement(t, "1001-"+testRealCustomerID))
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	require.Contains(t, err.Error(), "through a group")
+	require.Contains(t, err.Error(), "retry the request")
 	require.Empty(t, grants)
 	require.False(t, annos.Contains(&v2.GrantAlreadyExists{}))
 }
@@ -937,12 +928,12 @@ func TestRoleAssignmentEntitlements_SystemRole_CarriesRoleDuties(t *testing.T) {
 	api.rolePages[0][0].IsSystemRole = true
 	api.rolePages[0][1].RoleName = roleNameHelpDeskAdmin // not a system role: no duties
 	o := newTestRoleAssignmentBuilder(t, api)
-	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, res, 2)
 
 	for _, r := range res {
-		ents, _, err := o.Entitlements(context.Background(), r, rs.SyncOpAttrs{})
+		ents, _, err := o.Entitlements(context.Background(), r, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 		require.NoError(t, err)
 		require.Len(t, ents, 1)
 		got := dutiesOf(t, ents[0])

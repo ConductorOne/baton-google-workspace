@@ -494,6 +494,9 @@ func (c *GoogleWorkspaceClient) ListRoleAssignments(ctx context.Context, custome
 
 // ListOrgUnits returns every org unit below the root. The API does not paginate it, and
 // type=ALL leaves out the root org unit itself.
+// GET /admin/directory/v1/customer/{customerId}/orgunits
+// https://developers.google.com/workspace/admin/directory/reference/rest/v1/orgunits/list
+// Required scope: admin.directory.orgunit.readonly.
 func (c *GoogleWorkspaceClient) ListOrgUnits(ctx context.Context, customerId string) (*directoryAdmin.OrgUnits, error) {
 	if c.OrgUnitService == nil {
 		return nil, errServiceNotAvailable("org unit service")
@@ -511,6 +514,9 @@ func (c *GoogleWorkspaceClient) ListOrgUnits(ctx context.Context, customerId str
 
 // GetCustomerID returns the customer's immutable ID (C0xxxxxxx), resolving an alias such as
 // my_customer. It reads one user, so it needs only the user scope sync already uses.
+// GET /admin/directory/v1/users
+// https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list
+// Required scope: admin.directory.user.readonly.
 func (c *GoogleWorkspaceClient) GetCustomerID(ctx context.Context, customerId string) (string, error) {
 	if c.UserService == nil {
 		return "", errServiceNotAvailable("user service")

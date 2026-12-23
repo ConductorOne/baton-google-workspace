@@ -20,6 +20,7 @@ import (
 	admin "google.golang.org/api/admin/directory/v1"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 
 	gwclient "github.com/conductorone/baton-google-workspace/pkg/client"
 )
@@ -158,8 +159,17 @@ func (o *roleResourceType) Grants(ctx context.Context, resource *v2.Resource, at
 }
 
 func roleBuilder(client *gwclient.GoogleWorkspaceClient, customerId string, scopedRoles bool) *roleResourceType {
+	rt := resourceTypeRole
+	if scopedRoles {
+		// With scoped roles a role has no entitlements or grants, so the SDK needn't ask.
+		// Annotate a copy: resourceTypeRole is shared with the flat model.
+		rt = proto.Clone(resourceTypeRole).(*v2.ResourceType)
+		annos := annotations.Annotations(rt.GetAnnotations())
+		annos.Update(&v2.SkipEntitlementsAndGrants{})
+		rt.Annotations = annos
+	}
 	return &roleResourceType{
-		resourceType: resourceTypeRole,
+		resourceType: rt,
 		client:       client,
 		customerId:   customerId,
 		scopedRoles:  scopedRoles,

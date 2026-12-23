@@ -15,7 +15,7 @@ import (
 
 func TestOrganizationList_UsesImmutableCustomerID(t *testing.T) {
 	o := newOrganizationBuilder(lookupCustomerID(newTestScopedClient(t, newFakeDirectoryAPI())))
-	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{})
+	res, _, err := o.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.Equal(t, testRealCustomerID, res[0].GetId().GetResource(), "not the configured alias %s", testCustomerID)
@@ -35,14 +35,14 @@ func TestGetResolvedCustomerID_LooksUpOncePerConnector(t *testing.T) {
 	ctx := context.Background()
 
 	for run := 0; run < 2; run++ {
-		_, _, err := newOrganizationBuilder(c.getResolvedCustomerID).List(ctx, nil, rs.SyncOpAttrs{})
+		_, _, err := newOrganizationBuilder(c.getResolvedCustomerID).List(ctx, nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 		require.NoError(t, err)
-		_, _, err = newOrgUnitBuilder(client, testCustomerID, c.getResolvedCustomerID).List(ctx, nil, rs.SyncOpAttrs{})
+		_, _, err = newOrgUnitBuilder(client, testCustomerID, c.getResolvedCustomerID).List(ctx, nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 		require.NoError(t, err)
 		ra := newRoleAssignmentBuilder(client, testCustomerID, c.getResolvedCustomerID)
 		pages, token := 0, ""
 		for {
-			_, results, err := ra.List(ctx, nil, rs.SyncOpAttrs{PageToken: pagination.Token{Token: token}})
+			_, results, err := ra.List(ctx, nil, rs.SyncOpAttrs{Session: newFakeSessionStore(), PageToken: pagination.Token{Token: token}})
 			require.NoError(t, err)
 			pages++
 			if results == nil || results.NextPageToken == "" {

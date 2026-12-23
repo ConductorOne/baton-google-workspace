@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
@@ -42,7 +41,7 @@ const (
 )
 
 var (
-	// roleAssignmentCacheNamespace caches a role's assignments by binding resource ID for
+	// roleAssignmentCacheNamespace caches a role's assignments by scope (roleScope.cacheKey) for
 	// the rest of the sync, so the bindings of one role share a single listing.
 	roleAssignmentCacheNamespace = sessions.WithPrefix("role_assignment_cache")
 )
@@ -78,8 +77,8 @@ func parseRoleAssignmentID(id, customerID string) (roleScope, error) {
 	return roleScope{roleID: roleID, orgUnitID: scopeID}, nil
 }
 
-// cacheKey keys a binding's assignments in the session cache and in a role's listing. Unlike
-// the resource ID, it doesn't need the customer ID.
+// cacheKey keys a binding's assignments in the session cache. Unlike the resource ID, it
+// doesn't need the customer ID.
 func (s roleScope) cacheKey() string {
 	if s.orgUnitID == "" {
 		return s.roleID + ":" + scopeKeyOrganization
@@ -155,8 +154,6 @@ type roleAssignmentResourceType struct {
 	client            *gwclient.GoogleWorkspaceClient
 	customerID        string
 	resolveCustomerID customerIDResolver
-	// cacheFailureLogged is set once a session store failure has been logged at Warn.
-	cacheFailureLogged atomic.Bool
 }
 
 func newRoleAssignmentBuilder(client *gwclient.GoogleWorkspaceClient, customerID string, resolveCustomerID customerIDResolver) *roleAssignmentResourceType {
@@ -381,17 +378,16 @@ func roleAssignmentPrincipal(assignedTo, assigneeType string) (*v2.ResourceId, [
 // assignmentsAt returns the assignments of the binding's role at its scope. List lists each
 // role's assignments once and caches them by scope for the rest of the sync. List emits a
 // binding only where the role has assignments, so every binding it emitted has a cache entry:
-// one session read answers Grants. A missing entry, a failing session store or no session
-// lists the role again.
+// one session read answers Grants. A missing entry, as in a targeted sync, lists the role
+// again. A failing session store is an error: falling back would list the whole role once per
+// binding while the sync looks healthy.
 func (o *roleAssignmentResourceType) assignmentsAt(ctx context.Context, ss sessions.SessionStore, scope roleScope) ([]cachedAssignment, error) {
-	if ss != nil {
-		got, found, err := session.GetJSON[[]cachedAssignment](ctx, ss, scope.cacheKey(), roleAssignmentCacheNamespace)
-		if err == nil && found {
-			return got, nil
-		}
-		if err != nil {
-			o.logCacheFailure(ctx, "google-workspace: reading cached role assignments failed, listing the role's assignments again", scope.roleID, err)
-		}
+	got, found, err := session.GetJSON[[]cachedAssignment](ctx, ss, scope.cacheKey(), roleAssignmentCacheNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("google-workspace: failed to read cached role assignments for role %s: %w", scope.roleID, err)
+	}
+	if found {
+		return got, nil
 	}
 
 	byScope, err := o.loadRoleAssignments(ctx, ss, scope.roleID)
@@ -401,32 +397,20 @@ func (o *roleAssignmentResourceType) assignmentsAt(ctx context.Context, ss sessi
 	return byScope[scope], nil
 }
 
-// logCacheFailure logs a session store failure. Each one costs a listing of the role's
-// assignments, so a store that keeps failing multiplies API calls: the first failure is a Warn,
-// later ones Debug so a down store doesn't log once per binding. A cache miss isn't a failure.
-func (o *roleAssignmentResourceType) logCacheFailure(ctx context.Context, msg, roleID string, err error) {
-	l := ctxzap.Extract(ctx)
-	if o.cacheFailureLogged.CompareAndSwap(false, true) {
-		l.Warn(msg+"; later session store failures are logged at debug", zap.String("role_id", roleID), zap.Error(err))
-		return
-	}
-	l.Debug(msg, zap.String("role_id", roleID), zap.Error(err))
-}
-
 // loadRoleAssignments lists every assignment of the role, grouped by scope, and caches them
-// for Grants. A session store that fails only costs the cache.
+// for Grants.
 func (o *roleAssignmentResourceType) loadRoleAssignments(ctx context.Context, ss sessions.SessionStore, roleID string) (map[roleScope][]cachedAssignment, error) {
 	byScope, err := o.listRoleAssignmentsByScope(ctx, roleID)
 	if err != nil {
 		return nil, err
 	}
-	if ss != nil && len(byScope) > 0 {
+	if len(byScope) > 0 {
 		byKey := make(map[string][]cachedAssignment, len(byScope))
 		for scope, assignments := range byScope {
 			byKey[scope.cacheKey()] = assignments
 		}
 		if err := session.SetManyJSON(ctx, ss, byKey, roleAssignmentCacheNamespace); err != nil {
-			o.logCacheFailure(ctx, "google-workspace: caching role assignments failed", roleID, err)
+			return nil, fmt.Errorf("google-workspace: failed to cache role assignments for role %s: %w", roleID, err)
 		}
 	}
 	return byScope, nil
@@ -499,7 +483,12 @@ func (o *roleAssignmentResourceType) Grant(ctx context.Context, principal *v2.Re
 		// every time, which reads as an outage. Super admin applies only to the whole
 		// organization. Look the role up only on this failure: a binding C1 builds for a role
 		// at a new scope carries no role profile.
-		if role, roleErr := o.client.GetRole(ctx, o.customerID, scope.roleID); roleErr == nil && role.IsSuperAdminRole {
+		role, roleErr := o.client.GetRole(ctx, o.customerID, scope.roleID)
+		if roleErr != nil {
+			return nil, nil, fmt.Errorf("google-workspace: inserting %s failed (%w), and looking up the role to check for super admin failed: %w",
+				scope, err, roleErr)
+		}
+		if role.IsSuperAdminRole {
 			return nil, nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf(
 				"google-workspace: role %s is a super admin role, which can only be assigned for the whole organization, not at org unit %s",
 				scope.roleID, scope.orgUnitID), err)
@@ -518,11 +507,11 @@ func (o *roleAssignmentResourceType) Grant(ctx context.Context, principal *v2.Re
 			scope, lookupErr)
 	}
 	if existing == nil {
-		// Removed since the insert, or the conflict wasn't about this user's direct assignment.
-		// Grant errors aren't retried, so the request fails: say what to check.
+		// The direct assignment was removed between the insert and the lookup. Grant errors
+		// aren't retried, so the request fails: say to retry.
 		return nil, nil, uhttp.WrapErrors(codes.FailedPrecondition, fmt.Sprintf(
 			"google-workspace: inserting %s conflicted, but the user holds no direct assignment there; "+
-				"the user may hold the role at this scope through a group, or the assignment was removed since", scope), err)
+				"the assignment changed concurrently, retry the request", scope), err)
 	}
 	annos := annotations.New(&v2.GrantAlreadyExists{})
 	if existing.ExpirationDetails != nil && existing.ExpirationDetails.ExpireTime != "" {

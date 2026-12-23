@@ -59,7 +59,7 @@ func TestRoleGrantsPropagatesAPIErrors(t *testing.T) {
 			client := &gwclient.GoogleWorkspaceClient{RoleService: newStatusDirectoryService(t, status)}
 			r := roleBuilder(client, "customer", false)
 
-			grants, _, err := r.Grants(context.Background(), testRoleResource(), rs.SyncOpAttrs{})
+			grants, _, err := r.Grants(context.Background(), testRoleResource(), rs.SyncOpAttrs{Session: newFakeSessionStore()})
 			if err == nil {
 				t.Fatalf("status %d: expected Grants to return an error, got nil (prune risk)", status)
 			}
@@ -79,7 +79,7 @@ func TestRoleListPropagatesAPIErrors(t *testing.T) {
 			client := &gwclient.GoogleWorkspaceClient{RoleService: newStatusDirectoryService(t, status)}
 			r := roleBuilder(client, "customer", false)
 
-			resources, _, err := r.List(context.Background(), nil, rs.SyncOpAttrs{})
+			resources, _, err := r.List(context.Background(), nil, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 			if err == nil {
 				t.Fatalf("status %d: expected List to return an error, got nil (prune risk)", status)
 			}
