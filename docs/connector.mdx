@@ -22,6 +22,9 @@ This page covers the Google Workspace **connector**, which syncs and provisions 
 | Groups | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |
 | Roles | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |
 | Enterprise Applications | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
+| Organization (with [scoped roles](#scoped-roles)) | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
+| Org Units (with [scoped roles](#scoped-roles)) | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |  |
+| Role Assignments (with [scoped roles](#scoped-roles)) | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> | <Icon icon="square-check" iconType="solid"  color="#c937ae"/> |
 
 The Google Workspace connector supports [automatic account provisioning and deprovisioning](/product/admin/account-provisioning).
 
@@ -38,15 +41,43 @@ For third-party OAuth apps, each app usage event comes from the user's most rece
 
 ### Role assignments and organizational units
 
-In Google Workspace, a user can hold the same admin role more than once: once for the whole organization, and once for each organizational unit the role is limited to. C1 shows each role as a single **member** entitlement, so a user who holds a role at any scope appears once as a member of it, and C1 doesn't show which organizational units the role covers.
+In Google Workspace, a user can hold the same admin role more than once: once for the whole organization, and once for each organizational unit the role is limited to. By default, C1 shows each role as a single **member** entitlement, so a user who holds a role at any scope appears once as a member of it, and C1 doesn't show which organizational units the role covers.
 
 - **Granting** a role from C1 assigns it for the whole organization. If the user already holds it for the whole organization, the grant succeeds without a change.
 - **Revoking** a role removes only the user's whole-organization assignment, the kind C1 grants. If the user also holds the role for organizational units, those assignments stay in place, and the next sync shows the user as a member of the role again.
 - If the user holds the role only for organizational units, the revoke fails with an error that lists those assignments. Remove them in the Google Admin console.
 
-C1 never creates or removes organizational-unit assignments.
+Without scoped roles, C1 never creates or removes organizational-unit assignments.
 
 Roles a user holds through a group are managed through that group's membership, not by revoking the role from the user.
+
+To see and request each assignment separately, turn on [scoped roles](#scoped-roles).
+
+### Scoped roles
+
+With **Use scoped roles** turned on, C1 shows where each admin role applies:
+
+- An **Organization** resource for the Google Workspace account, and an **Org Unit** resource for each organizational unit below it, nested as in the Google Admin console.
+- The top-level organizational unit (`/`) has no Org Unit resource. Google doesn't treat it as a separate scope: a role assigned on `/` is stored as a role for the whole organization, so it appears, and is requested, as a role assignment on the Organization.
+- A **Role Assignment** resource for each role at each scope where at least one user or group holds it, such as `Help Desk Admin (whole organization)` or `Help Desk Admin (/Sales/EMEA)`. Each has an **assigned** entitlement.
+
+Google rejects a role at an organizational unit if any of its privileges can't be limited to an organizational unit, and always rejects the Super Admin role there; assign such roles for the whole organization.
+
+Each grant of a role assignment is exactly one role assignment in Google Workspace:
+
+- **Granting** creates a direct assignment for the user at that scope. If the user already has a direct assignment there, the grant succeeds without a change, and the existing assignment keeps any expiry or condition it has. Assignments the user gets through a group aren't affected: they stay the group's grants.
+- **Revoking** removes the user's assignment at that scope, including one with a condition. The user's assignments of the role at other scopes stay in place and stay visible as separate grants.
+- Assignments with a condition, such as Groups Editor limited to security groups, appear as the role at their scope; C1 doesn't show the condition. Grants made from C1 never have a condition.
+- Roles held through a group appear as the group's grants, and expand to the group's members. Granting or revoking a role for a group from C1 isn't supported.
+
+Scoped roles replace the roles' **member** entitlements: roles still sync, but without entitlements or grants of their own. Turning the setting on removes the existing role memberships from C1 and replaces them with role assignment grants on the next sync, and turning it off does the reverse. Access requests and reviews of role membership don't carry over.
+
+Before turning scoped roles on:
+
+- Review time-bound role membership grants in C1, and any grants with a scheduled revocation. When their **member** entitlements leave C1, the Google assignments stay in place, and C1 no longer revokes them when they expire. Revoke them first, or plan to remove them in the Google Admin console, and request them again as role assignments once the setting is on.
+- Update policies and access profiles that refer to role **member** entitlements to use role assignment entitlements.
+
+Scoped roles need the `admin.directory.orgunit.readonly` scope in addition to the users and roles scopes. If any of them is missing, the sync fails with an error that names the missing scope.
 
 ### Connector actions
 
@@ -439,6 +470,7 @@ https://www.googleapis.com/auth/admin.directory.domain.readonly, https://www.goo
 | `admin.directory.group.readonly` | Read and sync Google Groups |
 | `admin.directory.group.member.readonly` | Read and sync the members of each group |
 | `admin.directory.rolemanagement.readonly` | Read and sync roles and their assignments |
+| `admin.directory.orgunit.readonly` | Optional. Read organizational units; needed only with [scoped roles](#scoped-roles). Not in the list above: add it to the list when you turn on scoped roles |
 | `admin.directory.user.readonly` | Read and sync users |
 | `admin.reports.audit.readonly` | Sync usage and admin events for continuous sync. Also required to sync enterprise applications |
 | `admin.directory.user.security` | Discover OAuth apps through per-user token listing. Also required to sync enterprise applications, and permits three actions that revoke a user's access. See the warning below |
@@ -458,6 +490,7 @@ https://www.googleapis.com/auth/admin.directory.domain.readonly, https://www.goo
 | `admin.directory.group.readonly` | Read and sync Google Groups |
 | `admin.directory.group.member` | Write. Manage group memberships, adding or removing users from groups |
 | `admin.directory.rolemanagement` | Write. Manage role assignments, granting or revoking roles |
+| `admin.directory.orgunit.readonly` | Optional. Read organizational units; needed only with [scoped roles](#scoped-roles). Not in the list above: add it to the list when you turn on scoped roles |
 | `admin.directory.user` | Write. Provision and deprovision accounts, update user profiles and custom-schema values, and promote and demote super administrators |
 | `admin.reports.audit.readonly` | Sync usage and admin events for continuous sync. Also required to sync enterprise applications |
 | `admin.datatransfer` | Write. Transfer user data between Google accounts |
@@ -475,6 +508,8 @@ Without `admin.directory.domain.readonly` (or `admin.directory.domain`), the con
 - Roles: `admin.directory.rolemanagement.readonly` or `admin.directory.rolemanagement`
 - Groups: `admin.directory.group.readonly` or `admin.directory.group`, and `admin.directory.group.member.readonly` or `admin.directory.group.member`
 - Enterprise applications: the users scope, `admin.directory.user.security`, and `admin.reports.audit.readonly`
+
+[Scoped roles](#scoped-roles) need the users scope, a roles scope, and `https://www.googleapis.com/auth/admin.directory.orgunit.readonly`, which you add to whichever set you use. With scoped roles turned on, the sync fails if any of these is missing.
 
 Continuous sync needs `admin.reports.audit.readonly`: without it, the app usage and admin event feeds fail, and SAML and Google sign-in usage events are not collected at all. The app usage, SAML and Google sign-in feeds also need the users scope, and the app usage feed also needs `admin.directory.user.security`; without them, those feeds fail. Any other missing write scope only makes the matching provisioning task or action fail.
 </Note>
@@ -606,6 +641,9 @@ In the **Customer ID** field, enter the Google Workspace customer ID.
 </Step>
 <Step>
 In the **Administrator email** field, enter the email address of a Google Workspace super admin. The service account impersonates this user.
+</Step>
+<Step>
+**Optional.** To see and request admin roles per scope, turn on **Use scoped roles**. See [Scoped roles](#scoped-roles), and add the `admin.directory.orgunit.readonly` scope first.
 </Step>
 <Step>
 In the **Credentials (JSON)** area, click **Choose file** and upload the file.

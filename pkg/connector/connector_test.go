@@ -241,3 +241,44 @@ func TestGetClientLogsSkippedServicesAtDebugLevel(t *testing.T) {
 		t.Fatalf("expected a non-empty degraded_features field, got %+v", degradedEntries[0].ContextMap())
 	}
 }
+
+// TestGetClientLogsScopedRoleTypesAsFailingNotAbsent guards that, with use-scoped-roles, a
+// missing org unit scope is summarized as failing the sync: roleAssignmentSyncers returns
+// failing syncers for the role assignment types instead of leaving them out.
+func TestGetClientLogsScopedRoleTypesAsFailingNotAbsent(t *testing.T) {
+	tokenServer, _ := newTokenStatusServer(http.StatusUnauthorized)
+	defer tokenServer.Close()
+	useTestTokenServer(t, tokenServer)
+
+	c := &GoogleWorkspace{
+		customerID:         "customer",
+		administratorEmail: "admin@example.com",
+		credentials:        testCredentials(t),
+		serviceCache:       map[string]any{},
+		useScopedRoles:     true,
+	}
+
+	core, logs := observer.New(zapcore.DebugLevel)
+	ctx := ctxzap.ToContext(context.Background(), zap.New(core))
+	if _, err := c.getClient(ctx); err != nil {
+		t.Fatalf("expected authorization errors to be non-fatal, got %v", err)
+	}
+
+	failing := logs.FilterMessageSnippet("resource types will fail sync").All()
+	if len(failing) != 1 {
+		t.Fatalf("expected exactly one failing-resource-types summary, got %d entries: %+v", len(failing), logs.All())
+	}
+	got, _ := failing[0].ContextMap()["failing_resource_types"].([]interface{})
+	if len(got) != 1 || got[0] != "role assignment synchronization" {
+		t.Fatalf("expected failing_resource_types to be [role assignment synchronization], got %+v", failing[0].ContextMap())
+	}
+
+	for _, e := range logs.FilterMessageSnippet("resource types will be entirely absent from sync").All() {
+		missing, _ := e.ContextMap()["missing_resource_types"].([]interface{})
+		for _, m := range missing {
+			if m == "role assignment synchronization" {
+				t.Fatalf("role assignment synchronization must not be reported as absent: %+v", e.ContextMap())
+			}
+		}
+	}
+}

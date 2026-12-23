@@ -69,6 +69,7 @@ baton resources
 | Users                   | Workspace users via the Directory API (status, emails, name, org unit, manager, recovery details, custom-schema values)               |
 | Groups                  | Google Groups with a `member` entitlement for membership                                                                              |
 | Roles                   | Admin roles via the Directory API role-management endpoints, with a `member` entitlement for role assignment                          |
+| Organization, Org Units, Role Assignments | Only with `--use-scoped-roles`: the Workspace account, its org units below the root (a role on the root org unit `/` is an organization-wide assignment), and a scope binding per role and scope that someone holds the role at (`<roleId>-<customerId>` or `<roleId>-<orgUnitId>`) with an `assigned` entitlement. Roles then have no `member` entitlement |
 | Enterprise Applications | SAML/OIDC apps (Cloud Identity API) and OAuth apps (per-user token listing), with an assignment entitlement. Read-only (no provision) |
 
 `baton-google-workspace` supports the following provisioning operations:
@@ -78,7 +79,7 @@ baton resources
 | Create/Delete user            | Directory API `users.insert` / `users.delete`                       |
 | Delete group                  | Directory API `groups.delete` (group creation is the `create_group` connector action, below) |
 | Grant/Revoke group membership | Directory API `members.insert` / `members.delete`                   |
-| Grant/Revoke role assignment  | Directory API `roleAssignments.insert` / `roleAssignments.list` (by `userKey`, for Revoke) / `roleAssignments.delete` |
+| Grant/Revoke role assignment  | Directory API `roleAssignments.insert` / `roleAssignments.list` (by `userKey`, for Revoke) / `roleAssignments.delete`; with `--use-scoped-roles`, at the role assignment's scope |
 
 ## Connector actions
 
@@ -130,6 +131,8 @@ A user with the **Super Admin** role in Google Workspace must perform this setup
 https://www.googleapis.com/auth/admin.directory.domain.readonly, https://www.googleapis.com/auth/admin.directory.group.readonly, https://www.googleapis.com/auth/admin.directory.group.member.readonly, https://www.googleapis.com/auth/admin.directory.rolemanagement.readonly, https://www.googleapis.com/auth/admin.directory.user.readonly, https://www.googleapis.com/auth/admin.reports.audit.readonly, https://www.googleapis.com/auth/admin.directory.user.security, https://www.googleapis.com/auth/cloud-identity.inboundsso.readonly
 ```
 
+`--use-scoped-roles` also needs `https://www.googleapis.com/auth/admin.directory.orgunit.readonly` with either set.
+
 **Read/Write (sync + provisioning + actions):**
 
 ```
@@ -143,6 +146,7 @@ https://www.googleapis.com/auth/admin.directory.domain.readonly, https://www.goo
 | `--administrator-email`              | `BATON_ADMINISTRATOR_EMAIL`          | Super-admin email the service account impersonates (domain-wide delegation subject).                    | Yes                  |
 | `--customer-id`                      | `BATON_CUSTOMER_ID`                  | Google Workspace customer ID.                                                                           | Yes                  |
 | `--domain`                           | `BATON_DOMAIN`                       | Primary domain to sync. If omitted, all available domains are synced.                                   | No                   |
+| `--use-scoped-roles`                 | `BATON_USE_SCOPED_ROLES`             | Sync admin role assignments per scope (organization or org unit) instead of as role membership. Needs `admin.directory.orgunit.readonly`. | No |
 | `--auth-method`                      | `BATON_AUTH_METHOD`                  | `service-account-key` (default) or `workload-identity-c1`. Workload identity works only on the ConductorOne-hosted runtime, which supplies its token. | No |
 | `--workload-identity-provider`       | `BATON_WORKLOAD_IDENTITY_PROVIDER`   | Workload identity only: `projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`. | With workload identity |
 | `--service-account-email`            | `BATON_SERVICE_ACCOUNT_EMAIL`        | Workload identity only: the service account with domain-wide delegation.                                 | With workload identity |

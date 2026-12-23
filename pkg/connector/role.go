@@ -20,6 +20,7 @@ import (
 	admin "google.golang.org/api/admin/directory/v1"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 
 	gwclient "github.com/conductorone/baton-google-workspace/pkg/client"
 )
@@ -35,6 +36,9 @@ type roleResourceType struct {
 	resourceType *v2.ResourceType
 	client       *gwclient.GoogleWorkspaceClient
 	customerId   string
+	// scopedRoles is set by use-scoped-roles: assignments are synced on role_assignment
+	// resources, and a role has no member entitlement or grants of its own.
+	scopedRoles bool
 }
 
 func (o *roleResourceType) ResourceType(_ context.Context) *v2.ResourceType {
@@ -82,6 +86,9 @@ func (o *roleResourceType) List(ctx context.Context, _ *v2.ResourceId, attrs rs.
 }
 
 func (o *roleResourceType) Entitlements(ctx context.Context, resource *v2.Resource, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
+	if o.scopedRoles {
+		return nil, nil, nil
+	}
 	var annos annotations.Annotations
 	annos.Update(&v2.V1Identifier{
 		Id: V1MembershipEntitlementID(resource.Id.Resource),
@@ -98,6 +105,9 @@ func (o *roleResourceType) Entitlements(ctx context.Context, resource *v2.Resour
 }
 
 func (o *roleResourceType) Grants(ctx context.Context, resource *v2.Resource, attrs rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
+	if o.scopedRoles {
+		return nil, nil, nil
+	}
 	bag := &pagination.Bag{}
 	err := bag.Unmarshal(attrs.PageToken.Token)
 	if err != nil {
@@ -129,23 +139,11 @@ func (o *roleResourceType) Grants(ctx context.Context, resource *v2.Resource, at
 		}
 		opts = append(opts, sdkGrant.WithAnnotation(v1Identifier))
 
-		var rmID *v2.ResourceId
-		if strings.EqualFold(roleAssignment.AssigneeType, "group") {
-			opts = append(opts, sdkGrant.WithAnnotation(&v2.GrantExpandable{
-				EntitlementIds: []string{
-					fmt.Sprintf("group:%s:member", roleAssignment.AssignedTo),
-				},
-			}))
-			rmID, err = rs.NewResourceID(resourceTypeGroup, roleAssignment.AssignedTo)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to create group resource ID in role Grants: %w", err)
-			}
-		} else {
-			rmID, err = rs.NewResourceID(resourceTypeUser, roleAssignment.AssignedTo)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to create user resource ID in role Grants: %w", err)
-			}
+		rmID, principalOpts, err := roleAssignmentPrincipal(roleAssignment.AssignedTo, roleAssignment.AssigneeType)
+		if err != nil {
+			return nil, nil, err
 		}
+		opts = append(opts, principalOpts...)
 
 		grant := sdkGrant.NewGrant(resource, roleMemberEntitlement, rmID, opts...)
 		grant.Id = tempRoleAssignmentId
@@ -160,11 +158,21 @@ func (o *roleResourceType) Grants(ctx context.Context, resource *v2.Resource, at
 	return rv, &rs.SyncOpResults{NextPageToken: nextPage}, nil
 }
 
-func roleBuilder(client *gwclient.GoogleWorkspaceClient, customerId string) *roleResourceType {
+func roleBuilder(client *gwclient.GoogleWorkspaceClient, customerId string, scopedRoles bool) *roleResourceType {
+	rt := resourceTypeRole
+	if scopedRoles {
+		// With scoped roles a role has no entitlements or grants, so the SDK needn't ask.
+		// Annotate a copy: resourceTypeRole is shared with the flat model.
+		rt = proto.Clone(resourceTypeRole).(*v2.ResourceType)
+		annos := annotations.Annotations(rt.GetAnnotations())
+		annos.Update(&v2.SkipEntitlementsAndGrants{})
+		rt.Annotations = annos
+	}
 	return &roleResourceType{
-		resourceType: resourceTypeRole,
+		resourceType: rt,
 		client:       client,
 		customerId:   customerId,
+		scopedRoles:  scopedRoles,
 	}
 }
 
@@ -319,14 +327,18 @@ func otherAssignmentIDs(assignments []*admin.RoleAssignment, except *admin.RoleA
 	return ids
 }
 
+func (o *roleResourceType) directUserRoleAssignments(ctx context.Context, roleID, userID string) ([]*admin.RoleAssignment, error) {
+	return directUserRoleAssignments(ctx, o.client, o.customerId, roleID, userID)
+}
+
 // directUserRoleAssignments returns the assignments of roleID held by userID directly. An
 // assignment the user inherits through a group is left out: sync models it as the group's
 // grant, and removing it would revoke the role from every member of that group.
-func (o *roleResourceType) directUserRoleAssignments(ctx context.Context, roleID, userID string) ([]*admin.RoleAssignment, error) {
+func directUserRoleAssignments(ctx context.Context, client *gwclient.GoogleWorkspaceClient, customerID, roleID, userID string) ([]*admin.RoleAssignment, error) {
 	var rv []*admin.RoleAssignment
 	pageToken := ""
 	for {
-		resp, err := o.client.ListRoleAssignmentsForUser(ctx, o.customerId, userID, pageToken)
+		resp, err := client.ListRoleAssignmentsForUser(ctx, customerID, userID, pageToken)
 		if err != nil {
 			return nil, err
 		}

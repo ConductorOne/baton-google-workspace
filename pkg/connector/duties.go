@@ -37,8 +37,9 @@ const (
 //   - Group owners and managers, assignment scope (org unit) and custom roles
 //     need data the connector does not read.
 //
-// Org-unit scope of role assignments is not read, so user-admin duties may be
-// over-reported for scoped assignments.
+// The role's member entitlement doesn't say which scope a user holds the role at, so
+// user-admin duties may be over-reported for org-unit assignments. With use-scoped-roles, each
+// role assignment binding carries the same duties, scoped to its organization or org unit.
 
 type roleDutyMapping struct {
 	Duty      string
