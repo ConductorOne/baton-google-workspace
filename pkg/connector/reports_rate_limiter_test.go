@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	gwclient "github.com/conductorone/baton-google-workspace/pkg/client"
 	reportsAdmin "google.golang.org/api/admin/reports/v1"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
@@ -92,6 +95,223 @@ func productionWrappedRateLimitErr() error {
 	return errors.Join(status.Error(codes.Unavailable, "rate limited"), &googleapi.Error{Code: http.StatusTooManyRequests})
 }
 
+// requestRate403Err is the 403 Google returns when the Reports filter-query rate limit is hit,
+// instead of the documented 503.
+func requestRate403Err() *googleapi.Error {
+	return &googleapi.Error{
+		Code:    http.StatusForbidden,
+		Message: "Request rate higher than configured.",
+		Errors:  []googleapi.ErrorItem{{Reason: "quotaExceeded", Message: "Request rate higher than configured."}},
+	}
+}
+
+// productionWrapped403Err mirrors what client.ListActivities returns for a request-rate 403.
+func productionWrapped403Err() error {
+	return errors.Join(status.Error(codes.Unavailable, "rate limited"), requestRate403Err())
+}
+
+const requestRate403Body = `{"error":{"code":403,"message":"Request rate higher than configured.",` +
+	`"errors":[{"message":"Request rate higher than configured.","domain":"usageLimits","reason":"quotaExceeded"}]}}`
+
+// newReportsClientForTest serves Reports activities.list from handler through the real client,
+// so errors carry production wrapping.
+func newReportsClientForTest(t *testing.T, handler http.HandlerFunc) *gwclient.GoogleWorkspaceClient {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return &gwclient.GoogleWorkspaceClient{ReportService: newReportsServiceForTest(t, server.URL, server.Client())}
+}
+
+func TestRetryListActivities_Throttle403(t *testing.T) {
+	const (
+		initialBackoff = time.Millisecond
+		maxBackoff     = 200 * time.Millisecond
+		throttleFloor  = 5 * time.Millisecond
+	)
+
+	t.Run("retries a request-rate quotaExceeded 403 and then succeeds", func(t *testing.T) {
+		call, calls := blockingCall(0, requestRate403Err())
+		_, err := retryListActivities(context.Background(), unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, throttleFloor, "u", "app", "event", "", "", "", 10)
+		if err != nil {
+			t.Fatalf("expected eventual success, got %v", err)
+		}
+		if got := atomic.LoadInt32(calls); got != 2 {
+			t.Fatalf("expected 2 calls, got %d", got)
+		}
+	})
+
+	t.Run("retries the 403 as returned by the real client", func(t *testing.T) {
+		var calls int32
+		client := newReportsClientForTest(t, func(w http.ResponseWriter, r *http.Request) {
+			if atomic.AddInt32(&calls, 1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(requestRate403Body))
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		})
+
+		_, err := retryListActivities(context.Background(), unlimitedRateLimiter(), client.ListActivities, 0, 5, initialBackoff, maxBackoff, throttleFloor,
+			"u", "saml", "login_success", "", "", "", 10)
+		if err != nil {
+			t.Fatalf("expected eventual success, got %v", err)
+		}
+		if got := atomic.LoadInt32(&calls); got != 2 {
+			t.Fatalf("expected 2 calls, got %d", got)
+		}
+	})
+
+	t.Run("persistent 403 from the real client surfaces as Unavailable after maxRetries", func(t *testing.T) {
+		var calls int32
+		client := newReportsClientForTest(t, func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&calls, 1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(requestRate403Body))
+		})
+
+		_, err := retryListActivities(context.Background(), unlimitedRateLimiter(), client.ListActivities, 0, 2, initialBackoff, maxBackoff, throttleFloor,
+			"u", "saml", "login_success", "", "", "", 10)
+		if err == nil {
+			t.Fatalf("expected an error after exhausting retries")
+		}
+		if got := atomic.LoadInt32(&calls); got != 3 {
+			t.Fatalf("expected 3 calls (1 initial + 2 retries), got %d", got)
+		}
+		if got := status.Code(err); got != codes.Unavailable {
+			t.Fatalf("expected codes.Unavailable, got %v (%v)", got, err)
+		}
+		var gerr *googleapi.Error
+		if !errors.As(err, &gerr) || gerr.Code != http.StatusForbidden {
+			t.Fatalf("expected the *googleapi.Error to remain reachable, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "persisted after 3 attempts") {
+			t.Fatalf("expected the retries-exhausted context, got %v", err)
+		}
+	})
+
+	t.Run("does not retry a daily quotaExceeded 403", func(t *testing.T) {
+		daily := &googleapi.Error{
+			Code:    http.StatusForbidden,
+			Message: "Quota exceeded per day.",
+			Errors:  []googleapi.ErrorItem{{Reason: "quotaExceeded"}},
+		}
+		call, calls := blockingCall(0, daily, nil)
+		_, err := retryListActivities(context.Background(), unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, throttleFloor, "u", "app", "event", "", "", "", 10)
+		if !errors.Is(err, daily) {
+			t.Fatalf("expected the daily quota error back unretried, got %v", err)
+		}
+		if got := atomic.LoadInt32(calls); got != 1 {
+			t.Fatalf("expected exactly 1 call, got %d", got)
+		}
+	})
+
+	t.Run("retries a userRateLimitExceeded 403", func(t *testing.T) {
+		e := &googleapi.Error{Code: http.StatusForbidden, Errors: []googleapi.ErrorItem{{Reason: "userRateLimitExceeded"}}}
+		call, calls := blockingCall(0, e)
+		_, err := retryListActivities(context.Background(), unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, throttleFloor, "u", "app", "event", "", "", "", 10)
+		if err != nil {
+			t.Fatalf("expected eventual success, got %v", err)
+		}
+		if got := atomic.LoadInt32(calls); got != 2 {
+			t.Fatalf("expected 2 calls, got %d", got)
+		}
+	})
+
+	t.Run("applies the throttle floor to throttle errors but not to 503", func(t *testing.T) {
+		const floor = 30 * time.Millisecond
+
+		call, _ := blockingCall(0, requestRate403Err(), requestRate403Err())
+		start := time.Now()
+		if _, err := retryListActivities(context.Background(), unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, floor, "u", "app", "event", "", "", "", 10); err != nil {
+			t.Fatalf("expected eventual success, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed < 2*floor {
+			t.Fatalf("expected two throttle retries to wait at least %v, took %v", 2*floor, elapsed)
+		}
+
+		unavailable := &googleapi.Error{Code: http.StatusServiceUnavailable}
+		call, _ = blockingCall(0, unavailable, unavailable)
+		start = time.Now()
+		if _, err := retryListActivities(context.Background(), unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, floor, "u", "app", "event", "", "", "", 10); err != nil {
+			t.Fatalf("expected eventual success, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed >= 2*floor {
+			t.Fatalf("expected 503 retries to skip the throttle floor, took %v", elapsed)
+		}
+	})
+}
+
+func TestThrottleSleep(t *testing.T) {
+	const (
+		floor   = 10 * time.Millisecond
+		hintCap = 50 * time.Millisecond
+	)
+	withRetryInfo := func(delay string) *googleapi.Error {
+		e := requestRate403Err()
+		e.Details = []interface{}{map[string]interface{}{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}}
+		return e
+	}
+
+	if got := throttleSleep(time.Millisecond, floor, hintCap, requestRate403Err()); got != floor {
+		t.Fatalf("expected the floor, got %v", got)
+	}
+	if got := throttleSleep(40*time.Millisecond, floor, hintCap, requestRate403Err()); got != 40*time.Millisecond {
+		t.Fatalf("expected a backoff above the floor to be kept, got %v", got)
+	}
+	if got := throttleSleep(time.Millisecond, floor, hintCap, withRetryInfo("0.02s")); got != 20*time.Millisecond {
+		t.Fatalf("expected RetryInfo above the floor to be honored, got %v", got)
+	}
+	if got := throttleSleep(time.Millisecond, floor, hintCap, withRetryInfo("30s")); got != hintCap {
+		t.Fatalf("expected RetryInfo to be capped at the hint cap, got %v", got)
+	}
+	if got := throttleSleep(time.Millisecond, floor, reportsThrottleHintCap, withRetryInfo("45s")); got != 45*time.Second {
+		t.Fatalf("expected a RetryInfo above reportsMaxBackoff but within the quota window to be honored, got %v", got)
+	}
+}
+
+func TestRetryListActivities_ThrottleNearDeadline(t *testing.T) {
+	const (
+		initialBackoff = time.Millisecond
+		maxBackoff     = 200 * time.Millisecond
+		throttleFloor  = time.Second
+	)
+
+	t.Run("fails fast with the throttle error when the wait would outlast the deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		call, calls := blockingCall(0, productionWrapped403Err())
+		start := time.Now()
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, throttleFloor, "u", "app", "event", "", "", "", 10)
+		if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+			t.Fatalf("expected to return before the deadline, took %v", elapsed)
+		}
+		if got := atomic.LoadInt32(calls); got != 1 {
+			t.Fatalf("expected exactly 1 call, got %d", got)
+		}
+		if got := status.Code(err); got != codes.Unavailable {
+			t.Fatalf("expected codes.Unavailable, got %v (%v)", got, err)
+		}
+		if !strings.Contains(err.Error(), "persisted after 1 attempts") {
+			t.Fatalf("expected the rate-limit context, got %v", err)
+		}
+	})
+
+	t.Run("keeps the throttle error when ctx is cancelled during the wait", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		call, _ := blockingCall(0, productionWrapped403Err())
+		time.AfterFunc(20*time.Millisecond, cancel)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, throttleFloor, "u", "app", "event", "", "", "", 10)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if got := status.Code(err); got != codes.Unavailable {
+			t.Fatalf("expected codes.Unavailable to survive cancellation, got %v (%v)", got, err)
+		}
+	})
+}
+
 func TestRetryListActivities(t *testing.T) {
 	const (
 		perAttemptTimeout = 20 * time.Millisecond
@@ -104,7 +324,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if err != nil {
 			t.Fatalf("expected success, got %v", err)
 		}
@@ -118,7 +338,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if err != nil {
 			t.Fatalf("expected eventual success, got %v", err)
 		}
@@ -133,7 +353,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if !errors.Is(err, nonRetryable) {
 			t.Fatalf("expected the non-retryable error back, got %v", err)
 		}
@@ -149,7 +369,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if err != nil {
 			t.Fatalf("expected the hung attempt to be retried and eventually succeed, got %v", err)
 		}
@@ -166,7 +386,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), outerDeadline)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 		}
@@ -193,7 +413,7 @@ func TestRetryListActivities(t *testing.T) {
 		}
 
 		start := time.Now()
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, 0, 5, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if err != nil {
 			t.Fatalf("expected success, got %v", err)
 		}
@@ -216,7 +436,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if err != nil {
 			t.Fatalf("expected eventual success, got %v", err)
 		}
@@ -234,7 +454,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 5, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if err != nil {
 			t.Fatalf("expected the wrapped hung attempt to be retried and eventually succeed, got %v", err)
 		}
@@ -254,7 +474,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 330*time.Millisecond)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, localPerAttemptTimeout, 5, localInitialBackoff, localMaxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, localPerAttemptTimeout, 5, localInitialBackoff, localMaxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if !errors.Is(err, errHungLookup) {
 			t.Fatalf("expected errHungLookup (every attempt was a hang, outer ctx just ran out), got %v", err)
 		}
@@ -273,7 +493,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 1, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 1, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if errors.Is(err, errHungLookup) {
 			t.Fatalf("expected the bare error, not errHungLookup, since a real error preceded the hang: %v", err)
 		}
@@ -291,7 +511,7 @@ func TestRetryListActivities(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 2, initialBackoff, maxBackoff, "u", "app", "event", "", "", "", 10)
+		_, err := retryListActivities(ctx, unlimitedRateLimiter(), call, perAttemptTimeout, 2, initialBackoff, maxBackoff, 0, "u", "app", "event", "", "", "", 10)
 		if err == nil {
 			t.Fatalf("expected an error after exhausting retries")
 		}

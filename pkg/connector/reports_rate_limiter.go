@@ -16,10 +16,13 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
+	"go.uber.org/zap"
 	reportsAdmin "google.golang.org/api/admin/reports/v1"
 	"google.golang.org/api/googleapi"
 
@@ -54,6 +57,12 @@ const (
 	reportsUnboundedMaxRetries = 5
 	reportsInitialBackoff      = 500 * time.Millisecond
 	reportsMaxBackoff          = 30 * time.Second
+	// reportsThrottleBackoffFloor is the minimum wait after a 429/throttle 403, so retries
+	// don't all land inside the same per-minute quota window that is being exceeded.
+	reportsThrottleBackoffFloor = 12 * time.Second
+	// reportsThrottleHintCap caps Google's RetryInfo delay at the per-minute quota window the
+	// error classifier advertises, so a server hint is never cut below the wait it asks for.
+	reportsThrottleHintCap = time.Minute
 
 	// reportsPerAttemptTimeout bounds a single ListActivities call, not the retry loop as a
 	// whole, so a genuinely hung request is retried like any other transient error instead of
@@ -135,8 +144,8 @@ func (l *reportsRateLimiter) refillLocked() {
 type listActivitiesFunc func(ctx context.Context, userKey, applicationName, eventName, startTime, pageToken, filters string, maxResults int64) (*reportsAdmin.Activities, error)
 
 // listActivitiesRateLimited waits for the shared filter-query budget, then calls
-// client.ListActivities, retrying with exponential backoff on 429/503 — both are transient,
-// SDK-retryable conditions, not connector bugs (see patterns-error-handling.md). It imposes no
+// client.ListActivities, retrying with exponential backoff on 429/503 and rate-limit 403s — all
+// transient conditions, not connector bugs (see patterns-error-handling.md). It imposes no
 // per-attempt timeout: use listActivitiesRateLimitedBounded for callers that set their own
 // lookupCtx sub-deadline and want a hung attempt retried instead of just waited out.
 func listActivitiesRateLimited(
@@ -147,7 +156,7 @@ func listActivitiesRateLimited(
 ) (*reportsAdmin.Activities, error) {
 	return retryListActivities(
 		ctx, sharedReportsRateLimiter, client.ListActivities,
-		0, reportsUnboundedMaxRetries, reportsInitialBackoff, reportsMaxBackoff,
+		0, reportsUnboundedMaxRetries, reportsInitialBackoff, reportsMaxBackoff, reportsThrottleBackoffFloor,
 		userKey, applicationName, eventName, startTime, pageToken, "", maxResults,
 	)
 }
@@ -176,7 +185,7 @@ func listActivitiesFilteredRateLimitedBounded(
 ) (*reportsAdmin.Activities, error) {
 	return retryListActivities(
 		ctx, sharedReportsRateLimiter, client.ListActivities,
-		reportsPerAttemptTimeout, reportsMaxRetries, reportsInitialBackoff, reportsMaxBackoff,
+		reportsPerAttemptTimeout, reportsMaxRetries, reportsInitialBackoff, reportsMaxBackoff, reportsThrottleBackoffFloor,
 		userKey, applicationName, eventName, startTime, pageToken, filters, maxResults,
 	)
 }
@@ -191,7 +200,7 @@ func retryListActivities(
 	call listActivitiesFunc,
 	perAttemptTimeout time.Duration,
 	maxRetries int,
-	initialBackoff, maxBackoff time.Duration,
+	initialBackoff, maxBackoff, throttleFloor time.Duration,
 	userKey, applicationName, eventName, startTime, pageToken, filters string,
 	maxResults int64,
 ) (*reportsAdmin.Activities, error) {
@@ -223,23 +232,45 @@ func retryListActivities(
 		// ctx still being live means attemptCtx's own timeout fired, not the caller's deadline —
 		// treat that like a retryable 429/503 rather than "out of time."
 		hungAttempt := applyPerAttemptTimeout && timeoutShaped && ctx.Err() == nil
-		if attempt >= maxRetries || (!isRetryableReportsError(err) && !hungAttempt) {
+		throttleErr, throttled := throttleShapedReportsError(err)
+		giveUp := func() error {
 			if applyPerAttemptTimeout && allHungSoFar {
 				// Every attempt so far has been a genuine hang, not a real error: tag distinctly,
 				// whether retries ran out on a hung attempt or ctx itself cut this one short too.
-				return nil, fmt.Errorf("%w: %w", errHungLookup, err)
+				return fmt.Errorf("%w: %w", errHungLookup, err)
 			}
-			return nil, err
+			if throttled {
+				return fmt.Errorf("google-workspace-connector: reports api filter-query rate limit persisted after %d attempts "+
+					"(the quota is per Cloud project, so other workloads using the same project count against it): %w", attempt+1, err)
+			}
+			return err
+		}
+		if attempt >= maxRetries || (!isRetryableReportsError(err) && !hungAttempt) {
+			return nil, giveUp()
 		}
 
 		sleep := backoff + rand.N(backoff) //nolint:gosec // jitter timing only, not security-sensitive
+		if throttled {
+			sleep = throttleSleep(sleep, throttleFloor, reportsThrottleHintCap, throttleErr)
+			// Sleeping past the caller's deadline would replace the classified throttle error with a bare ctx error.
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < sleep {
+				return nil, giveUp()
+			}
+			ctxzap.Extract(ctx).Debug("reports api rate limited, retrying",
+				zap.Int("attempt", attempt+1),
+				zap.Int("http_status", throttleErr.Code),
+				zap.String("reason", strings.Join(gwclient.GoogleAPIErrorReasons(throttleErr), ",")),
+				zap.Duration("sleep", sleep),
+				zap.String("application", applicationName),
+			)
+		}
 		select {
 		case <-time.After(sleep):
 		case <-ctx.Done():
 			if applyPerAttemptTimeout && allHungSoFar {
 				return nil, fmt.Errorf("%w: %w", errHungLookup, ctx.Err())
 			}
-			return nil, ctx.Err()
+			return nil, errors.Join(ctx.Err(), err)
 		}
 		backoff *= 2
 		if backoff > maxBackoff {
@@ -250,8 +281,38 @@ func retryListActivities(
 
 func isRetryableReportsError(err error) bool {
 	var gerr *googleapi.Error
-	if errors.As(err, &gerr) {
-		return gerr.Code == http.StatusTooManyRequests || gerr.Code == http.StatusServiceUnavailable
+	if !errors.As(err, &gerr) {
+		return false
+	}
+	switch gerr.Code {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return true
+	case http.StatusForbidden:
+		// Reports can signal its filter-query limit as a 403 quotaExceeded instead of the documented 503.
+		return gwclient.IsRetryableThrottle403(gerr)
 	}
 	return false
+}
+
+// throttleShapedReportsError returns the underlying error when err is a 429 or a rate-limit 403,
+// the cases where the per-minute quota window must elapse before a retry can succeed.
+func throttleShapedReportsError(err error) (*googleapi.Error, bool) {
+	var gerr *googleapi.Error
+	if !errors.As(err, &gerr) {
+		return nil, false
+	}
+	if gerr.Code == http.StatusTooManyRequests || (gerr.Code == http.StatusForbidden && gwclient.IsRetryableThrottle403(gerr)) {
+		return gerr, true
+	}
+	return nil, false
+}
+
+// throttleSleep raises sleep to at least the throttle floor, or Google's RetryInfo delay when
+// larger, with that delay capped at hintCap.
+func throttleSleep(sleep, floor, hintCap time.Duration, gerr *googleapi.Error) time.Duration {
+	minSleep := floor
+	if d, ok := gwclient.RetryDelayFromDetails(gerr); ok && d > minSleep {
+		minSleep = min(d, hintCap)
+	}
+	return max(sleep, minSleep)
 }

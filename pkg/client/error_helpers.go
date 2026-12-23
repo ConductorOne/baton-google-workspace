@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
@@ -29,15 +30,14 @@ func wrapGoogleApiErrorWithContext(err error, contextMsg string) error {
 	case http.StatusUnauthorized:
 		return wrapGoogleApiErrorWithRateLimitInfo(codes.Unauthenticated, contextMsg, e, err)
 	case http.StatusForbidden:
+		// 403 can also carry Google's rate-limit reasons (Directory and Reports both do, despite
+		// docs naming 429/503). Only quotaExceeded with per-minute rate evidence is included, since
+		// daily/allocation quota exhaustion is not transient. ExtractRateLimitData only handles 429.
 		if isThrottled(e) {
-			// 403 can also carry Google's rate-limit reasons, not just 429 -
-			// see https://developers.google.com/workspace/admin/directory/v1/limits.
-			// Reclassify to Unavailable so it rides the SDK's retry-with-backoff.
-			// quotaExceeded is excluded (see throttleReasons): it's long-lived
-			// quota exhaustion, not transient, and the retryer has no attempt
-			// ceiling. Attach rate-limit detail by hand since
-			// ratelimit.ExtractRateLimitData only handles 429.
-			return wrapGoogleApiErrorWithRateLimitInfoDetail(codes.Unavailable, contextMsg, e, throttled403RateLimitDescription(), err)
+			return wrapGoogleApiErrorWithRateLimitInfoDetail(codes.Unavailable, contextMsg, e, throttled403RateLimitDescription(throttle403Window), err)
+		}
+		if isTransientQuotaExceeded(e) {
+			return wrapGoogleApiErrorWithRateLimitInfoDetail(codes.Unavailable, contextMsg, e, throttled403RateLimitDescription(quotaExceededRateWindow), err)
 		}
 		return wrapGoogleApiErrorWithRateLimitInfo(codes.PermissionDenied, contextMsg, e, err)
 	case http.StatusNotFound:
@@ -77,17 +77,32 @@ func wrapGoogleApiErrorWithContext(err error, contextMsg string) error {
 }
 
 // Reason strings (legacy ErrorItem and structured ErrorInfo) indicating rate
-// limiting on a 403; errorReasonQuotaExceeded is intentionally excluded from
-// throttleReasons below (see the 403 case in wrapGoogleApiErrorWithContext).
+// limiting on a 403. The quotaExceeded reasons are gated by isTransientQuotaExceeded.
 const (
 	errorReasonUserRateLimitExceeded = "userRateLimitExceeded"
 	errorReasonQuotaExceeded         = "quotaExceeded"
 	errorReasonRateLimitExceeded     = "rateLimitExceeded"
 	errorInfoReasonRateLimitExceeded = "RATE_LIMIT_EXCEEDED"
+	errorInfoReasonQuotaExceeded     = "QUOTA_EXCEEDED"
 )
 
-// throttleReasons are the 403 reasons reclassified to codes.Unavailable
-// (errorReasonQuotaExceeded deliberately excluded - see the 403 case above).
+const (
+	// throttle403Window is userRateLimitExceeded's documented per-user, per-100-second window
+	// (https://developers.google.com/workspace/admin/directory/v1/limits).
+	throttle403Window = 100 * time.Second
+	// quotaExceededRateWindow matches the per-minute filter-query quota of the Reports API.
+	quotaExceededRateWindow = time.Minute
+)
+
+// Lowercased markers identifying the quota window of a quotaExceeded error, matched against the
+// error messages and ErrorInfo quota metadata (e.g. quota_unit "1/min/{project}/{user}").
+var (
+	quotaRateMarkers  = []string{"request rate", "/min/", "perminute", "per minute"}
+	quotaDailyMarkers = []string{"/d/", "perday", "per day", "daily"}
+	quotaMetadataKeys = []string{"quota_unit", "quota_limit", "quota_metric"}
+)
+
+// throttleReasons are the 403 reasons always reclassified to codes.Unavailable.
 var throttleReasons = map[string]bool{
 	errorReasonUserRateLimitExceeded: true,
 	errorReasonRateLimitExceeded:     true,
@@ -123,6 +138,90 @@ func isThrottled(e *googleapi.Error) bool {
 	for _, reason := range GoogleAPIErrorReasons(e) {
 		if throttleReasons[reason] {
 			return true
+		}
+	}
+	return false
+}
+
+// isTransientQuotaExceeded reports whether e is a 403 quotaExceeded caused by a per-minute rate
+// quota (e.g. "Request rate higher than configured."), as opposed to daily or allocation quota
+// exhaustion, which is not reclassified because it won't clear within a retry budget.
+func isTransientQuotaExceeded(e *googleapi.Error) bool {
+	if e.Code != http.StatusForbidden || !hasQuotaExceededReason(e) {
+		return false
+	}
+	evidence := quotaEvidence(e)
+	return containsAny(evidence, quotaRateMarkers) && !containsAny(evidence, quotaDailyMarkers)
+}
+
+// IsRetryableThrottle403 reports whether a 403 is a transient rate limit. Shared by the error
+// classifier and the Reports retry loop so both agree on what is retried.
+func IsRetryableThrottle403(e *googleapi.Error) bool {
+	return isThrottled(e) || isTransientQuotaExceeded(e)
+}
+
+// RetryDelayFromDetails returns the google.rpc.RetryInfo retryDelay carried by e, if any.
+func RetryDelayFromDetails(e *googleapi.Error) (time.Duration, bool) {
+	for _, detail := range e.Details {
+		m, ok := detail.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if t, _ := m["@type"].(string); !strings.HasSuffix(t, "google.rpc.RetryInfo") {
+			continue
+		}
+		raw, ok := m["retryDelay"].(string)
+		if !ok {
+			continue
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			continue
+		}
+		return d, true
+	}
+	return 0, false
+}
+
+func hasQuotaExceededReason(e *googleapi.Error) bool {
+	for _, reason := range GoogleAPIErrorReasons(e) {
+		if reason == errorReasonQuotaExceeded || reason == errorInfoReasonQuotaExceeded {
+			return true
+		}
+	}
+	return false
+}
+
+// quotaEvidence collects the lowercased messages and ErrorInfo quota metadata values of e.
+func quotaEvidence(e *googleapi.Error) []string {
+	evidence := []string{strings.ToLower(e.Message)}
+	for _, item := range e.Errors {
+		evidence = append(evidence, strings.ToLower(item.Message))
+	}
+	for _, detail := range e.Details {
+		m, ok := detail.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		metadata, ok := m["metadata"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		for _, key := range quotaMetadataKeys {
+			if v, ok := metadata[key].(string); ok {
+				evidence = append(evidence, strings.ToLower(v))
+			}
+		}
+	}
+	return evidence
+}
+
+func containsAny(values []string, markers []string) bool {
+	for _, v := range values {
+		for _, marker := range markers {
+			if strings.Contains(v, marker) {
+				return true
+			}
 		}
 	}
 	return false
@@ -171,14 +270,12 @@ func wrapGoogleApiErrorWithRateLimitInfoDetail(preferredCode codes.Code, context
 }
 
 // throttled403RateLimitDescription synthesizes a RateLimitDescription for a
-// reclassified 403 throttle, using userRateLimitExceeded's documented
-// per-user, per-100-second window as the wait hint (see
-// https://developers.google.com/workspace/admin/directory/v1/limits).
-func throttled403RateLimitDescription() *v2.RateLimitDescription {
+// reclassified 403 throttle, using the quota's window as the wait hint.
+func throttled403RateLimitDescription(window time.Duration) *v2.RateLimitDescription {
 	return v2.RateLimitDescription_builder{
 		Status:    v2.RateLimitDescription_STATUS_OVERLIMIT,
 		Limit:     1,
 		Remaining: 0,
-		ResetAt:   timestamppb.New(time.Now().Add(100 * time.Second)),
+		ResetAt:   timestamppb.New(time.Now().Add(window)),
 	}.Build()
 }
