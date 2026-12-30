@@ -811,6 +811,36 @@ func TestRoleBuilder_ScopedRoles_HasNoMemberEntitlementOrGrants(t *testing.T) {
 	require.False(t, sharedAnnos.Contains(skip))
 }
 
+func TestResourceSyncers_ScopedRolesSettingAddsTheScopedTypes(t *testing.T) {
+	registered := func(useScopedRoles bool) []string {
+		c := &GoogleWorkspace{
+			customerID:     testCustomerID,
+			client:         newTestScopedClient(t, newFakeDirectoryAPI()),
+			useScopedRoles: useScopedRoles,
+		}
+		var ids []string
+		for _, s := range c.ResourceSyncers(context.Background()) {
+			ids = append(ids, s.ResourceType(context.Background()).GetId())
+		}
+		return ids
+	}
+
+	flat := []string{resourceTypeRole.Id, resourceTypeUser.Id}
+	require.ElementsMatch(t, flat, registered(false))
+	require.ElementsMatch(t, append(flat, resourceTypeOrganization.Id, resourceTypeOrgUnit.Id, resourceTypeRoleAssignment.Id), registered(true))
+}
+
+func TestRoleAssignmentEntitlements_GrantableOnlyToUsers(t *testing.T) {
+	o := newTestRoleAssignmentBuilder(t, newFakeDirectoryAPI())
+	r := &v2.Resource{Id: &v2.ResourceId{ResourceType: resourceTypeRoleAssignment.Id, Resource: "1001-" + testOrgUnitA}}
+
+	ents, _, err := o.Entitlements(context.Background(), r, rs.SyncOpAttrs{})
+	require.NoError(t, err)
+	require.Len(t, ents, 1)
+	require.Len(t, ents[0].GetGrantableTo(), 1)
+	require.Equal(t, resourceTypeUser.Id, ents[0].GetGrantableTo()[0].GetId())
+}
+
 func TestRoleAssignmentSyncers_MissingOrgUnitScope_FailInsteadOfDisappearing(t *testing.T) {
 	c := &GoogleWorkspace{customerID: testCustomerID, administratorEmail: "admin@example.com", useScopedRoles: true}
 	client := newTestScopedClient(t, newFakeDirectoryAPI())

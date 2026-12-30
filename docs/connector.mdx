@@ -59,25 +59,35 @@ With **Use scoped roles** turned on, C1 shows where each admin role applies:
 
 - An **Organization** resource for the Google Workspace account, and an **Org Unit** resource for each organizational unit below it, nested as in the Google Admin console.
 - The top-level organizational unit (`/`) has no Org Unit resource. Google doesn't treat it as a separate scope: a role assigned on `/` is stored as a role for the whole organization, so it appears, and is requested, as a role assignment on the Organization.
-- A **Role Assignment** resource for each role at each scope where at least one user or group holds it, such as `Help Desk Admin (whole organization)` or `Help Desk Admin (/Sales/EMEA)`. Each has an **assigned** entitlement.
+- A **Role Assignment** resource for each role at each scope where at least one user or group holds it, such as `_HELP_DESK_ADMIN_ROLE (whole organization)` or `_HELP_DESK_ADMIN_ROLE (/Sales/EMEA)`. Google's prebuilt roles appear under their system names. Each has an **assigned** entitlement.
 
 Google rejects a role at an organizational unit if any of its privileges can't be limited to an organizational unit, and always rejects the Super Admin role there; assign such roles for the whole organization.
 
 Each grant of a role assignment is exactly one role assignment in Google Workspace:
 
-- **Granting** creates a direct assignment for the user at that scope. If the user already has a direct assignment there, the grant succeeds without a change, and the existing assignment keeps any expiry or condition it has. Assignments the user gets through a group aren't affected: they stay the group's grants.
+- **Granting** creates a direct assignment for the user at that scope. If the user already has a direct assignment there, the grant succeeds without a change, and the existing assignment keeps any expiry it has. Assignments the user gets through a group aren't affected: they stay the group's grants.
 - **Revoking** removes the user's assignment at that scope, including one with a condition. The user's assignments of the role at other scopes stay in place and stay visible as separate grants.
 - Assignments with a condition, such as Groups Editor limited to security groups, appear as the role at their scope; C1 doesn't show the condition. Grants made from C1 never have a condition.
 - Roles held through a group appear as the group's grants, and expand to the group's members. Granting or revoking a role for a group from C1 isn't supported.
 
-Scoped roles replace the roles' **member** entitlements: roles still sync, but without entitlements or grants of their own. Turning the setting on removes the existing role memberships from C1 and replaces them with role assignment grants on the next sync, and turning it off does the reverse. Access requests and reviews of role membership don't carry over.
+Scoped roles replace the roles' **member** entitlements: roles still sync, but without entitlements or grants of their own. Turning the setting on removes the existing role memberships from C1 on the next sync, and role assignment grants replace them once the new resource types are turned on. Access requests and reviews of role membership don't carry over.
 
 Before turning scoped roles on:
 
 - Review time-bound role membership grants in C1, and any grants with a scheduled revocation. When their **member** entitlements leave C1, the Google assignments stay in place, and C1 no longer revokes them when they expire. Revoke them first, or plan to remove them in the Google Admin console, and request them again as role assignments once the setting is on.
 - Update policies and access profiles that refer to role **member** entitlements to use role assignment entitlements.
 
-Scoped roles need the `admin.directory.orgunit.readonly` scope in addition to the users and roles scopes. If any of them is missing, the sync fails with an error that names the missing scope.
+If the connector has already synced, the new resource types arrive turned off. After turning scoped roles on:
+
+1. In C1, go to the connector's **Capabilities & configuration** and click **Edit**.
+2. Turn on **Organization**, **Org Unit**, and **Role Assignment**, and leave **Role** on.
+3. Sync the connector.
+
+Until you do this, C1 shows no admin role grants for the connector.
+
+Scoped roles need the `admin.directory.orgunit.readonly` scope in addition to the users and roles scopes. If any of them is missing and the new resource types are turned on, the sync fails with an error that names the missing scope.
+
+Turning scoped roles off brings the role memberships back on the next sync and removes the role assignment grants. If you self-host the connector and set `BATON_SYNC_RESOURCE_TYPES`, remove `organization`, `org_unit`, and `role_assignment` from it when you turn scoped roles off; otherwise every sync fails with an `invalid resource type` error.
 
 ### Connector actions
 
@@ -509,7 +519,7 @@ Without `admin.directory.domain.readonly` (or `admin.directory.domain`), the con
 - Groups: `admin.directory.group.readonly` or `admin.directory.group`, and `admin.directory.group.member.readonly` or `admin.directory.group.member`
 - Enterprise applications: the users scope, `admin.directory.user.security`, and `admin.reports.audit.readonly`
 
-[Scoped roles](#scoped-roles) need the users scope, a roles scope, and `https://www.googleapis.com/auth/admin.directory.orgunit.readonly`, which you add to whichever set you use. With scoped roles turned on, the sync fails if any of these is missing.
+[Scoped roles](#scoped-roles) need the users scope, a roles scope, and `https://www.googleapis.com/auth/admin.directory.orgunit.readonly`, which you add to whichever set you use. With scoped roles and their resource types turned on, the sync fails if any of these is missing.
 
 Continuous sync needs `admin.reports.audit.readonly`: without it, the app usage and admin event feeds fail, and SAML and Google sign-in usage events are not collected at all. The app usage, SAML and Google sign-in feeds also need the users scope, and the app usage feed also needs `admin.directory.user.security`; without them, those feeds fail. Any other missing write scope only makes the matching provisioning task or action fail.
 </Note>
@@ -643,7 +653,7 @@ In the **Customer ID** field, enter the Google Workspace customer ID.
 In the **Administrator email** field, enter the email address of a Google Workspace super admin. The service account impersonates this user.
 </Step>
 <Step>
-**Optional.** To see and request admin roles per scope, turn on **Use scoped roles**. See [Scoped roles](#scoped-roles), and add the `admin.directory.orgunit.readonly` scope first.
+**Optional.** To see and request admin roles per scope, turn on **Use scoped roles**. See [Scoped roles](#scoped-roles), and add the `admin.directory.orgunit.readonly` scope first. If the connector has already synced, also turn on the **Organization**, **Org Unit**, and **Role Assignment** resource types, or C1 shows no admin role grants.
 </Step>
 <Step>
 In the **Credentials (JSON)** area, click **Choose file** and upload the file.

@@ -307,7 +307,7 @@ func roleAssignmentResource(role *admin.Role, scope roleScope, customerID string
 
 func (o *roleAssignmentResourceType) Entitlements(_ context.Context, resource *v2.Resource, _ rs.SyncOpAttrs) ([]*v2.Entitlement, *rs.SyncOpResults, error) {
 	e := sdkEntitlement.NewAssignmentEntitlement(resource, roleAssignmentAssignedEntitlement,
-		sdkEntitlement.WithGrantableTo(resourceTypeUser, resourceTypeGroup),
+		sdkEntitlement.WithGrantableTo(resourceTypeUser),
 		sdkEntitlement.WithDisplayName(resource.GetDisplayName()),
 		sdkEntitlement.WithDescription(fmt.Sprintf("Assigned the %s admin role in Google Workspace", resource.GetDisplayName())),
 	)
@@ -345,8 +345,7 @@ func (o *roleAssignmentResourceType) Grants(ctx context.Context, resource *v2.Re
 		}
 		if a.Condition != "" {
 			// A condition limits one principal's assignment, not the role at the scope, so it
-			// belongs on the grant, as in the Azure connector. C1 shows it but doesn't send it
-			// back on revoke.
+			// belongs on the grant, as in the Azure connector. C1 doesn't send it back on revoke.
 			opts = append(opts, sdkGrant.WithGrantMetadata(map[string]any{"condition": a.Condition}))
 		}
 		g := sdkGrant.NewGrant(resource, roleAssignmentAssignedEntitlement, principal, opts...)
