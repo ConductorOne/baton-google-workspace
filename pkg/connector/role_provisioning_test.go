@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,13 @@ type fakeRoleAssignmentAPI struct {
 	listMessage string
 	// listQueries records the roleId/userKey query of each list call.
 	listQueries []string
+	// listMaxResults records the maxResults of each list call.
+	listMaxResults []string
+	// insertStatus, when set, makes every insert fail with that HTTP status.
+	insertStatus int
+	// customerOnlyRoles are rejected at org-unit scope with 412, like a role holding a
+	// privilege that can't be scoped to an org unit.
+	customerOnlyRoles map[int64]bool
 }
 
 func newFakeRoleAssignmentAPI(assignments ...*admin.RoleAssignment) *fakeRoleAssignmentAPI {
@@ -89,6 +97,7 @@ func (f *fakeRoleAssignmentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 			writeGoogleError(w, http.StatusForbidden)
 			return
 		}
+		f.listMaxResults = append(f.listMaxResults, r.URL.Query().Get("maxResults"))
 		var items []*admin.RoleAssignment
 		for _, a := range f.assignments {
 			if roleID != "" && strconv.FormatInt(a.RoleId, 10) != roleID {
@@ -99,15 +108,38 @@ func (f *fakeRoleAssignmentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 			}
 			items = append(items, a)
 		}
-		_ = json.NewEncoder(w).Encode(&admin.RoleAssignments{Items: items})
+		// Page like Google: maxResults per page, in a stable order.
+		sort.Slice(items, func(i, j int) bool { return items[i].RoleAssignmentId < items[j].RoleAssignmentId })
+		resp := &admin.RoleAssignments{}
+		start, _ := strconv.Atoi(r.URL.Query().Get("pageToken"))
+		size, _ := strconv.Atoi(r.URL.Query().Get("maxResults"))
+		if size <= 0 {
+			size = len(items) + 1
+		}
+		end := min(len(items), start+size)
+		if start < end {
+			resp.Items = items[start:end]
+		}
+		if end < len(items) {
+			resp.NextPageToken = strconv.Itoa(end)
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 
 	case r.Method == http.MethodPost && rest == "":
 		var in admin.RoleAssignment
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		// Like Google: only a second CUSTOMER-scoped assignment conflicts; org-unit
-		// assignments of the same role don't block one.
+		if f.insertStatus != 0 {
+			writeGoogleError(w, f.insertStatus)
+			return
+		}
+		if in.ScopeType == "ORG_UNIT" && f.customerOnlyRoles[in.RoleId] {
+			writeGoogleError(w, http.StatusPreconditionFailed)
+			return
+		}
+		// Like Google: one assignment per user, role and scope. Assignments of the same role
+		// at other scopes don't block one.
 		for _, a := range f.assignments {
-			if a.RoleId == in.RoleId && a.AssignedTo == in.AssignedTo && a.ScopeType == "CUSTOMER" && in.ScopeType == "CUSTOMER" {
+			if a.RoleId == in.RoleId && a.AssignedTo == in.AssignedTo && a.ScopeType == in.ScopeType && a.OrgUnitId == in.OrgUnitId {
 				writeGoogleError(w, http.StatusConflict)
 				return
 			}

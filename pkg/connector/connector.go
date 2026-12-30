@@ -50,6 +50,9 @@ type Config struct {
 	Credentials []byte
 	// WorkloadIdentity authenticates without a stored key. When set, Credentials is not used.
 	WorkloadIdentity *WorkloadIdentityConfig
+	// UseScopedRoles syncs admin roles as scope bindings (organization, org unit and
+	// role assignment resources) in place of each role's member entitlement.
+	UseScopedRoles bool
 }
 
 type GoogleWorkspace struct {
@@ -58,6 +61,7 @@ type GoogleWorkspace struct {
 	administratorEmail string
 	credentials        []byte
 	workloadIdentity   *workloadIdentity // set instead of credentials on the workload identity auth method
+	useScopedRoles     bool
 	mtx                sync.Mutex
 	serviceCache       map[string]any
 
@@ -66,6 +70,10 @@ type GoogleWorkspace struct {
 	// client is lazily initialised on first use via getClient().
 	clientMtx sync.Mutex
 	client    *gwclient.GoogleWorkspaceClient
+
+	// resolvedCustomerID is looked up on first use via getResolvedCustomerID().
+	resolvedCustomerIDMtx sync.Mutex
+	resolvedCustomerID    string
 }
 
 type newService[T any] func(ctx context.Context, opts ...option.ClientOption) (*T, error)
@@ -248,6 +256,7 @@ func New(ctx context.Context, config *cfg.GoogleWorkspace, opts *cli.ConnectorOp
 			CustomerID:         config.CustomerId,
 			AdministratorEmail: config.AdministratorEmail,
 			Domain:             config.Domain,
+			UseScopedRoles:     config.UseScopedRoles,
 			WorkloadIdentity: &WorkloadIdentityConfig{
 				SubjectTokenSource:  opts.TokenSource,
 				Provider:            config.WorkloadIdentityProvider,
@@ -275,6 +284,7 @@ func New(ctx context.Context, config *cfg.GoogleWorkspace, opts *cli.ConnectorOp
 		AdministratorEmail: config.AdministratorEmail,
 		Domain:             config.Domain,
 		Credentials:        credentialBytes,
+		UseScopedRoles:     config.UseScopedRoles,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -296,6 +306,7 @@ func NewConnector(ctx context.Context, config Config) (*GoogleWorkspace, error) 
 			workloadIdentity:   wi,
 			serviceCache:       map[string]any{},
 			domain:             config.Domain,
+			useScopedRoles:     config.UseScopedRoles,
 		}, nil
 	}
 
@@ -309,6 +320,7 @@ func NewConnector(ctx context.Context, config Config) (*GoogleWorkspace, error) 
 		credentials:        credential.CanonicalJSON(),
 		serviceCache:       map[string]any{},
 		domain:             config.Domain,
+		useScopedRoles:     config.UseScopedRoles,
 	}
 	return rv, nil
 }
@@ -507,6 +519,14 @@ func (c *GoogleWorkspace) newClient(ctx context.Context) (*gwclient.GoogleWorksp
 		return nil, err
 	}
 
+	if c.useScopedRoles {
+		// Requested only with use-scoped-roles, so other configurations need no new scope.
+		client.OrgUnitService, err = c.getDirectoryService(ctx, directoryAdmin.AdminDirectoryOrgunitReadonlyScope)
+		if err := recordServiceInit(l, err, directoryAdmin.AdminDirectoryOrgunitReadonlyScope, "role assignment synchronization", &skippedServices); err != nil {
+			return nil, err
+		}
+	}
+
 	client.UserService, err = c.getDirectoryService(ctx, directoryAdmin.AdminDirectoryUserReadonlyScope)
 	if err := recordServiceInit(l, err, directoryAdmin.AdminDirectoryUserReadonlyScope, "user resource synchronization", &skippedServices); err != nil {
 		return nil, err
@@ -561,17 +581,24 @@ func (c *GoogleWorkspace) newClient(ctx context.Context) (*gwclient.GoogleWorksp
 	// absent from sync) is a different operator problem than a missing
 	// provisioning/action/enrichment scope.
 	if len(skippedServices) > 0 {
-		var missingResourceTypes, degradedOther []string
+		var missingResourceTypes, failingResourceTypes, degradedOther []string
 		for _, purpose := range skippedServices {
-			if syncGatingPurposes[purpose] {
+			switch {
+			case syncGatingPurposes[purpose]:
 				missingResourceTypes = append(missingResourceTypes, purpose)
-			} else {
+			case syncFailingPurposes[purpose]:
+				failingResourceTypes = append(failingResourceTypes, purpose)
+			default:
 				degradedOther = append(degradedOther, purpose)
 			}
 		}
 		if len(missingResourceTypes) > 0 {
 			l.Debug("google-workspace: some resource types will be entirely absent from sync due to a missing OAuth scope",
 				zap.Strings("missing_resource_types", missingResourceTypes))
+		}
+		if len(failingResourceTypes) > 0 {
+			l.Debug("google-workspace: some resource types will fail sync due to a missing OAuth scope",
+				zap.Strings("failing_resource_types", failingResourceTypes))
 		}
 		if len(degradedOther) > 0 {
 			l.Debug("google-workspace: some provisioning operations, actions, or optional sync enrichment are unavailable due to a missing OAuth scope",
@@ -590,6 +617,7 @@ var runtimeOAuthScopes = []string{
 	directoryAdmin.AdminDirectoryDomainReadonlyScope,
 	directoryAdmin.AdminDirectoryRolemanagementReadonlyScope,
 	directoryAdmin.AdminDirectoryRolemanagementScope,
+	directoryAdmin.AdminDirectoryOrgunitReadonlyScope, // only with use-scoped-roles
 	directoryAdmin.AdminDirectoryUserReadonlyScope,
 	directoryAdmin.AdminDirectoryUserScope,
 	directoryAdmin.AdminDirectoryUserSecurityScope,
@@ -613,6 +641,13 @@ var subsumedByBroaderScope = map[string]string{
 	directoryAdmin.AdminDirectoryRolemanagementReadonlyScope: "admin.directory.rolemanagement",
 }
 
+// syncFailingPurposes are recordServiceInit purposes whose resource types fail the sync when
+// their service is missing, instead of being left out: with use-scoped-roles, leaving the
+// role assignment types out would read as every role assignment being removed.
+var syncFailingPurposes = map[string]bool{
+	"role assignment synchronization": true,
+}
+
 // syncGatingPurposes are recordServiceInit purposes whose service gates
 // whether a resource type is registered at all, vs. every other purpose
 // (provisioning/actions/enrichment), which fails per-invocation instead.
@@ -633,7 +668,11 @@ func (c *GoogleWorkspace) ResourceSyncers(ctx context.Context) []connectorbuilde
 	rs := []connectorbuilder.ResourceSyncerV2{}
 
 	if client.RoleService != nil {
-		rs = append(rs, roleBuilder(client, c.customerID))
+		rs = append(rs, roleBuilder(client, c.customerID, c.useScopedRoles))
+	}
+
+	if c.useScopedRoles {
+		rs = append(rs, c.roleAssignmentSyncers(client)...)
 	}
 
 	if client.UserService != nil {
@@ -649,6 +688,37 @@ func (c *GoogleWorkspace) ResourceSyncers(ctx context.Context) []connectorbuilde
 	}
 
 	return rs
+}
+
+// roleAssignmentSyncers returns the organization, org unit and role assignment syncers. Roles carry
+// no grants of their own with use-scoped-roles, so a missing scope fails these syncers rather
+// than leaving them out: an absent type would read as every role assignment being removed.
+func (c *GoogleWorkspace) roleAssignmentSyncers(client *gwclient.GoogleWorkspaceClient) []connectorbuilder.ResourceSyncerV2 {
+	var missing []string
+	if client.RoleService == nil {
+		missing = append(missing, directoryAdmin.AdminDirectoryRolemanagementReadonlyScope)
+	}
+	if client.OrgUnitService == nil {
+		missing = append(missing, directoryAdmin.AdminDirectoryOrgunitReadonlyScope)
+	}
+	if client.UserService == nil {
+		missing = append(missing, directoryAdmin.AdminDirectoryUserReadonlyScope)
+	}
+	if len(missing) > 0 {
+		err := uhttp.WrapErrors(codes.PermissionDenied, fmt.Sprintf(
+			"google-workspace: use-scoped-roles needs these scopes in the domain-wide delegation of %s: %s",
+			c.administratorEmail, strings.Join(missing, ", ")))
+		return []connectorbuilder.ResourceSyncerV2{
+			&failedResourceSyncer{resourceType: resourceTypeOrganization, err: err},
+			&failedResourceSyncer{resourceType: resourceTypeOrgUnit, err: err},
+			&failedResourceSyncer{resourceType: resourceTypeRoleAssignment, err: err},
+		}
+	}
+	return []connectorbuilder.ResourceSyncerV2{
+		newOrganizationBuilder(c.getResolvedCustomerID),
+		newOrgUnitBuilder(client, c.customerID, c.getResolvedCustomerID),
+		newRoleAssignmentBuilder(client, c.customerID, c.getResolvedCustomerID),
+	}
 }
 
 type failedResourceSyncer struct {
@@ -769,6 +839,29 @@ func (c *GoogleWorkspace) getClient(ctx context.Context) (*gwclient.GoogleWorksp
 	return c.client, nil
 }
 
+// getResolvedCustomerID returns the immutable customer ID for the configured one, looking it up
+// on first use. Only a successful lookup is kept, so a failed one is tried again on the next call.
+// It is safe to call from multiple goroutines.
+func (c *GoogleWorkspace) getResolvedCustomerID(ctx context.Context) (string, error) {
+	c.resolvedCustomerIDMtx.Lock()
+	defer c.resolvedCustomerIDMtx.Unlock()
+
+	if c.resolvedCustomerID != "" {
+		return c.resolvedCustomerID, nil
+	}
+
+	client, err := c.getClient(ctx)
+	if err != nil {
+		return "", err
+	}
+	id, err := client.GetCustomerID(ctx, c.customerID)
+	if err != nil {
+		return "", fmt.Errorf("google-workspace: failed to resolve customer ID: %w", err)
+	}
+	c.resolvedCustomerID = id
+	return id, nil
+}
+
 func (c *GoogleWorkspace) EventFeeds(ctx context.Context) []connectorbuilder.EventFeed {
 	client, err := c.getClient(ctx)
 	if err != nil {
@@ -856,10 +949,13 @@ func (d *defaultCapabilitiesBuilder) Validate(_ context.Context) (annotations.An
 
 func (d *defaultCapabilitiesBuilder) ResourceSyncers(_ context.Context) []connectorbuilder.ResourceSyncerV2 {
 	return []connectorbuilder.ResourceSyncerV2{
-		roleBuilder(nil, ""),
+		roleBuilder(nil, "", false),
 		userBuilder(nil, "", ""),
 		groupBuilder(nil, "", ""),
 		newApplicationResource(nil, "", ""),
+		newOrganizationBuilder(nil),
+		newOrgUnitBuilder(nil, "", nil),
+		newRoleAssignmentBuilder(nil, "", nil),
 	}
 }
 

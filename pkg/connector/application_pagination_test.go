@@ -22,6 +22,8 @@ import (
 // the Prefix set via sessions.WithPrefix (the same option applicationResource/app_login.go use).
 type fakeSessionStore struct {
 	data map[string][]byte
+	// reads and writes count Get/GetMany and Set/SetMany calls.
+	reads, writes int
 }
 
 func newFakeSessionStore() *fakeSessionStore {
@@ -43,6 +45,7 @@ func (f *fakeSessionStore) storageKey(bag *sessions.SessionStoreBag, key string)
 }
 
 func (f *fakeSessionStore) Get(ctx context.Context, key string, opt ...sessions.SessionStoreOption) ([]byte, bool, error) {
+	f.reads++
 	bag, err := f.applyOpts(ctx, opt)
 	if err != nil {
 		return nil, false, err
@@ -52,6 +55,7 @@ func (f *fakeSessionStore) Get(ctx context.Context, key string, opt ...sessions.
 }
 
 func (f *fakeSessionStore) GetMany(ctx context.Context, keys []string, opt ...sessions.SessionStoreOption) (map[string][]byte, []string, error) {
+	f.reads++
 	bag, err := f.applyOpts(ctx, opt)
 	if err != nil {
 		return nil, nil, err
@@ -69,6 +73,7 @@ func (f *fakeSessionStore) GetMany(ctx context.Context, keys []string, opt ...se
 }
 
 func (f *fakeSessionStore) Set(ctx context.Context, key string, value []byte, opt ...sessions.SessionStoreOption) error {
+	f.writes++
 	bag, err := f.applyOpts(ctx, opt)
 	if err != nil {
 		return err
@@ -78,6 +83,7 @@ func (f *fakeSessionStore) Set(ctx context.Context, key string, value []byte, op
 }
 
 func (f *fakeSessionStore) SetMany(ctx context.Context, values map[string][]byte, opt ...sessions.SessionStoreOption) error {
+	f.writes++
 	bag, err := f.applyOpts(ctx, opt)
 	if err != nil {
 		return err

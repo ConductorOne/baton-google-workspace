@@ -90,6 +90,17 @@ var (
 		field.WithHidden(true),
 	)
 
+	// UseScopedRolesField switches admin roles to scope bindings: one requestable
+	// resource per role and scope (the whole organization or one org unit), in
+	// place of the role's member entitlement.
+	UseScopedRolesField = field.BoolField(
+		"use-scoped-roles",
+		field.WithDisplayName("Use scoped roles"),
+		field.WithDescription("Sync admin role assignments per scope (the whole organization or an org unit) instead of as role membership. "+
+			"Replaces each role's member entitlement and its grants. Requires the admin.directory.orgunit.readonly scope."),
+		field.WithDefaultValue(false),
+	)
+
 	// Field relationships define constraints between fields.
 	fieldRelationships = []field.SchemaFieldRelationship{
 		field.FieldsMutuallyExclusive(
@@ -108,6 +119,7 @@ var (
 		WorkloadIdentityProviderField,
 		ServiceAccountEmailField,
 		C1TokenField,
+		UseScopedRolesField,
 	}
 
 	// commonFields apply to every auth method. Validation skips any field the
@@ -116,6 +128,7 @@ var (
 		CustomerIDField,
 		DomainField,
 		AdministratorEmailField,
+		UseScopedRolesField,
 	}
 
 	// The service account key group is the default and is listed first: the

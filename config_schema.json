@@ -161,6 +161,12 @@
       "stringField": {
         "type": "STRING_FIELD_TYPE_OAUTH2"
       }
+    },
+    {
+      "name": "use-scoped-roles",
+      "displayName": "Use scoped roles",
+      "description": "Sync admin role assignments per scope (the whole organization or an org unit) instead of as role membership. Replaces each role's member entitlement and its grants. Requires the admin.directory.orgunit.readonly scope.",
+      "boolField": {}
     }
   ],
   "displayName": "Google Workspace",
@@ -176,6 +182,7 @@
         "customer-id",
         "domain",
         "administrator-email",
+        "use-scoped-roles",
         "credentials-json-file-path",
         "credentials-json"
       ],
@@ -189,6 +196,7 @@
         "customer-id",
         "domain",
         "administrator-email",
+        "use-scoped-roles",
         "workload-identity-provider",
         "service-account-email",
         "google-workspace-c1-token"

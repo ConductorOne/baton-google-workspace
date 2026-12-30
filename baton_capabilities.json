@@ -104,6 +104,70 @@
     },
     {
       "resourceType": {
+        "id": "org_unit",
+        "displayName": "Org Unit",
+        "annotations": [
+          {
+            "@type": "type.googleapis.com/c1.connector.v2.SkipEntitlementsAndGrants"
+          },
+          {
+            "@type": "type.googleapis.com/c1.connector.v2.CapabilityPermissions",
+            "permissions": [
+              {
+                "permission": "admin.directory.orgunit.readonly"
+              },
+              {
+                "permission": "admin.directory.user.readonly"
+              }
+            ]
+          }
+        ]
+      },
+      "capabilities": [
+        "CAPABILITY_SYNC"
+      ],
+      "permissions": {
+        "permissions": [
+          {
+            "permission": "admin.directory.orgunit.readonly"
+          },
+          {
+            "permission": "admin.directory.user.readonly"
+          }
+        ]
+      }
+    },
+    {
+      "resourceType": {
+        "id": "organization",
+        "displayName": "Organization",
+        "annotations": [
+          {
+            "@type": "type.googleapis.com/c1.connector.v2.SkipEntitlementsAndGrants"
+          },
+          {
+            "@type": "type.googleapis.com/c1.connector.v2.CapabilityPermissions",
+            "permissions": [
+              {
+                "permission": "admin.directory.user.readonly"
+              }
+            ]
+          }
+        ]
+      },
+      "capabilities": [
+        "CAPABILITY_SYNC"
+      ],
+      "permissions": {
+        "permissions": [
+          {
+            "permission": "admin.directory.user.readonly"
+          }
+        ]
+      }
+    },
+    {
+      "resourceType": {
         "id": "role",
         "displayName": "role",
         "traits": [
@@ -139,6 +203,48 @@
           },
           {
             "permission": "admin.directory.domain.readonly"
+          }
+        ]
+      }
+    },
+    {
+      "resourceType": {
+        "id": "role_assignment",
+        "displayName": "Role Assignment",
+        "traits": [
+          "TRAIT_SCOPE_BINDING"
+        ],
+        "annotations": [
+          {
+            "@type": "type.googleapis.com/c1.connector.v2.CapabilityPermissions",
+            "permissions": [
+              {
+                "permission": "admin.directory.rolemanagement"
+              },
+              {
+                "permission": "admin.directory.orgunit.readonly"
+              },
+              {
+                "permission": "admin.directory.user.readonly"
+              }
+            ]
+          }
+        ]
+      },
+      "capabilities": [
+        "CAPABILITY_SYNC",
+        "CAPABILITY_PROVISION"
+      ],
+      "permissions": {
+        "permissions": [
+          {
+            "permission": "admin.directory.rolemanagement"
+          },
+          {
+            "permission": "admin.directory.orgunit.readonly"
+          },
+          {
+            "permission": "admin.directory.user.readonly"
           }
         ]
       }

@@ -41,7 +41,7 @@
       "get": {
         "operationId": "datatransfer.transfers.list",
         "summary": "Lists the transfers for a customer by source user, destination user, or status.",
-        "description": "Called by `ListDataTransfers (client.go:537)`.\n\nDiscovery method: `datatransfer.transfers.list` (vendor/google.golang.org/api/admin/datatransfer/v1/admin-api.json, revision 20250707).",
+        "description": "Called by `ListDataTransfers (client.go:579)`.\n\nDiscovery method: `datatransfer.transfers.list` (vendor/google.golang.org/api/admin/datatransfer/v1/admin-api.json, revision 20250707).",
         "tags": [
           "datatransfer"
         ],
@@ -111,7 +111,7 @@
         ],
         "x-discovery-id": "datatransfer.transfers.list",
         "x-client-callers": [
-          "ListDataTransfers (client.go:537)"
+          "ListDataTransfers (client.go:579)"
         ],
         "responses": {
           "200": {
@@ -135,7 +135,7 @@
       "post": {
         "operationId": "datatransfer.transfers.insert",
         "summary": "Inserts a data transfer request. See the [Transfer parameters](https://developers.google.com/workspace/admin/data-transfer/v1/parameters) reference for specific application requirements.",
-        "description": "Called by `InsertDataTransfer (client.go:552)`.\n\nDiscovery method: `datatransfer.transfers.insert` (vendor/google.golang.org/api/admin/datatransfer/v1/admin-api.json, revision 20250707).",
+        "description": "Called by `InsertDataTransfer (client.go:594)`.\n\nDiscovery method: `datatransfer.transfers.insert` (vendor/google.golang.org/api/admin/datatransfer/v1/admin-api.json, revision 20250707).",
         "tags": [
           "datatransfer"
         ],
@@ -178,7 +178,7 @@
         ],
         "x-discovery-id": "datatransfer.transfers.insert",
         "x-client-callers": [
-          "InsertDataTransfer (client.go:552)"
+          "InsertDataTransfer (client.go:594)"
         ],
         "requestBody": {
           "required": true,
@@ -214,7 +214,7 @@
       "get": {
         "operationId": "directory.domains.list",
         "summary": "Lists the domains of the customer.",
-        "description": "Called by `ListDomains (client.go:58)`.\n\nDiscovery method: `directory.domains.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `ListDomains (client.go:61)`.\n\nDiscovery method: `directory.domains.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -266,7 +266,7 @@
         ],
         "x-discovery-id": "directory.domains.list",
         "x-client-callers": [
-          "ListDomains (client.go:58)"
+          "ListDomains (client.go:61)"
         ],
         "responses": {
           "200": {
@@ -288,11 +288,113 @@
         }
       }
     },
+    "/admin/directory/v1/customer/{customer}/orgunits": {
+      "get": {
+        "operationId": "directory.orgunits.list",
+        "summary": "Retrieves a list of all organizational units for an account.",
+        "description": "Called by `ListOrgUnits (client.go:497)`.\n\nDiscovery method: `directory.orgunits.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "tags": [
+          "directory"
+        ],
+        "servers": [
+          {
+            "url": "https://admin.googleapis.com"
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The unique ID for the customer's Google Workspace account. As an account administrator, you can also use the `my_customer` alias to represent your account's `customerId`. The `customerId` is also returned as part of the [Users resource](https://developers.google.com/workspace/admin/directory/v1/reference/users).\n\nConnector: The configured customer ID (may be `my_customer`)."
+          },
+          {
+            "name": "orgUnitPath",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": ""
+            },
+            "description": "The full path to the organizational unit or its unique ID. Returns the children of the specified organizational unit.\n\nConnector: Not set, so the listing starts at the root org unit."
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "children",
+                "allIncludingParent"
+              ]
+            },
+            "description": "Whether to return all sub-organizations or just immediate children. `all`: All sub-organizational units. `children`: Immediate children only (default). `allIncludingParent`: All sub-organizational units and the specified organizational unit (root if not specified).\n\nConnector: Always `ALL` (the API accepts it in any case): every org unit in one unpaged response. The root org unit is not included."
+          },
+          {
+            "name": "alt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json"
+              ],
+              "default": "json"
+            },
+            "description": "Always sent as json by the Google API Go client (groupssettings would otherwise default to atom)."
+          },
+          {
+            "name": "prettyPrint",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Always sent as false by the Google API Go client."
+          }
+        ],
+        "security": [
+          {
+            "googleOAuth2": [
+              "https://www.googleapis.com/auth/admin.directory.orgunit.readonly"
+            ]
+          }
+        ],
+        "x-discovery-id": "directory.orgunits.list",
+        "x-client-callers": [
+          "ListOrgUnits (client.go:497)"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryOrgUnits"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/GoogleError"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/GoogleError"
+          }
+        }
+      }
+    },
     "/admin/directory/v1/customer/{customer}/roleassignments": {
       "get": {
         "operationId": "directory.roleAssignments.list",
         "summary": "Retrieves a paginated list of all roleAssignments.",
-        "description": "Called by `ListRoleAssignments (client.go:473, rolemanagement.readonly scope)`, `ListRoleAssignmentsForUser (client.go:507, rolemanagement scope)`.\n\nDiscovery method: `directory.roleAssignments.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `ListRoleAssignments (client.go:476, rolemanagement.readonly scope)`, `ListRoleAssignmentsForUser (client.go:549, rolemanagement scope)`.\n\nDiscovery method: `directory.roleAssignments.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -339,7 +441,7 @@
               "minimum": 1,
               "maximum": 200
             },
-            "description": "Maximum number of results to return.\n\nConnector: Always 100."
+            "description": "Maximum number of results to return.\n\nConnector: ListRoleAssignments: 200. ListRoleAssignmentsForUser: 100."
           },
           {
             "name": "pageToken",
@@ -388,8 +490,8 @@
         ],
         "x-discovery-id": "directory.roleAssignments.list",
         "x-client-callers": [
-          "ListRoleAssignments (client.go:473, rolemanagement.readonly scope)",
-          "ListRoleAssignmentsForUser (client.go:507, rolemanagement scope)"
+          "ListRoleAssignments (client.go:476, rolemanagement.readonly scope)",
+          "ListRoleAssignmentsForUser (client.go:549, rolemanagement scope)"
         ],
         "responses": {
           "200": {
@@ -413,7 +515,7 @@
       "post": {
         "operationId": "directory.roleAssignments.insert",
         "summary": "Creates a role assignment.",
-        "description": "Called by `InsertRoleAssignment (client.go:492)`.\n\nDiscovery method: `directory.roleAssignments.insert` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `InsertRoleAssignment (client.go:534)`.\n\nDiscovery method: `directory.roleAssignments.insert` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -465,7 +567,7 @@
         ],
         "x-discovery-id": "directory.roleAssignments.insert",
         "x-client-callers": [
-          "InsertRoleAssignment (client.go:492)"
+          "InsertRoleAssignment (client.go:534)"
         ],
         "requestBody": {
           "required": true,
@@ -501,7 +603,7 @@
       "delete": {
         "operationId": "directory.roleAssignments.delete",
         "summary": "Deletes a role assignment.",
-        "description": "Called by `DeleteRoleAssignment (client.go:522)`.\n\nDiscovery method: `directory.roleAssignments.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `DeleteRoleAssignment (client.go:564)`.\n\nDiscovery method: `directory.roleAssignments.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -562,7 +664,7 @@
         ],
         "x-discovery-id": "directory.roleAssignments.delete",
         "x-client-callers": [
-          "DeleteRoleAssignment (client.go:522)"
+          "DeleteRoleAssignment (client.go:564)"
         ],
         "responses": {
           "204": {
@@ -584,7 +686,7 @@
       "get": {
         "operationId": "directory.roles.list",
         "summary": "Retrieves a paginated list of all the roles in a domain.",
-        "description": "Called by `ListRoles (client.go:447)`.\n\nDiscovery method: `directory.roles.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `ListRoles (client.go:450)`.\n\nDiscovery method: `directory.roles.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -657,7 +759,7 @@
         ],
         "x-discovery-id": "directory.roles.list",
         "x-client-callers": [
-          "ListRoles (client.go:447)"
+          "ListRoles (client.go:450)"
         ],
         "responses": {
           "200": {
@@ -683,7 +785,7 @@
       "get": {
         "operationId": "directory.roles.get",
         "summary": "Retrieves a role.",
-        "description": "Called by `GetRole (client.go:462)`.\n\nDiscovery method: `directory.roles.get` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `GetRole (client.go:465)`.\n\nDiscovery method: `directory.roles.get` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -744,7 +846,7 @@
         ],
         "x-discovery-id": "directory.roles.get",
         "x-client-callers": [
-          "GetRole (client.go:462)"
+          "GetRole (client.go:465)"
         ],
         "responses": {
           "200": {
@@ -770,7 +872,7 @@
       "get": {
         "operationId": "directory.groups.list",
         "summary": "Retrieves all groups of a domain or of a user given a userKey (paginated).",
-        "description": "Called by `ListGroups (client.go:312)`.\n\nDiscovery method: `directory.groups.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `ListGroups (client.go:315)`.\n\nDiscovery method: `directory.groups.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -852,7 +954,7 @@
         ],
         "x-discovery-id": "directory.groups.list",
         "x-client-callers": [
-          "ListGroups (client.go:312)"
+          "ListGroups (client.go:315)"
         ],
         "responses": {
           "200": {
@@ -876,7 +978,7 @@
       "post": {
         "operationId": "directory.groups.insert",
         "summary": "Creates a group.",
-        "description": "Called by `InsertGroup (client.go:362)`.\n\nDiscovery method: `directory.groups.insert` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `InsertGroup (client.go:365)`.\n\nDiscovery method: `directory.groups.insert` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -919,7 +1021,7 @@
         ],
         "x-discovery-id": "directory.groups.insert",
         "x-client-callers": [
-          "InsertGroup (client.go:362)"
+          "InsertGroup (client.go:365)"
         ],
         "requestBody": {
           "required": true,
@@ -955,7 +1057,7 @@
       "get": {
         "operationId": "directory.groups.get",
         "summary": "Retrieves a group's properties.",
-        "description": "Called by `GetGroup (client.go:332)`.\n\nDiscovery method: `directory.groups.get` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `GetGroup (client.go:335)`.\n\nDiscovery method: `directory.groups.get` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1007,7 +1109,7 @@
         ],
         "x-discovery-id": "directory.groups.get",
         "x-client-callers": [
-          "GetGroup (client.go:332)"
+          "GetGroup (client.go:335)"
         ],
         "responses": {
           "200": {
@@ -1031,7 +1133,7 @@
       "delete": {
         "operationId": "directory.groups.delete",
         "summary": "Deletes a group.",
-        "description": "Called by `DeleteGroup (client.go:373)`.\n\nDiscovery method: `directory.groups.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `DeleteGroup (client.go:376)`.\n\nDiscovery method: `directory.groups.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1083,7 +1185,7 @@
         ],
         "x-discovery-id": "directory.groups.delete",
         "x-client-callers": [
-          "DeleteGroup (client.go:373)"
+          "DeleteGroup (client.go:376)"
         ],
         "responses": {
           "204": {
@@ -1105,7 +1207,7 @@
       "get": {
         "operationId": "directory.members.list",
         "summary": "Retrieves a paginated list of all members in a group. This method times out after 60 minutes. For more information, see [Troubleshoot error codes](https://developers.google.com/workspace/admin/directory/v1/guides/troubleshoot-error-codes).",
-        "description": "Called by `ListMembers (client.go:343)`.\n\nDiscovery method: `directory.members.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `ListMembers (client.go:346)`.\n\nDiscovery method: `directory.members.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1178,7 +1280,7 @@
         ],
         "x-discovery-id": "directory.members.list",
         "x-client-callers": [
-          "ListMembers (client.go:343)"
+          "ListMembers (client.go:346)"
         ],
         "responses": {
           "200": {
@@ -1202,7 +1304,7 @@
       "post": {
         "operationId": "directory.members.insert",
         "summary": "Adds a user to the specified group.",
-        "description": "Called by `InsertMember (client.go:384)`.\n\nDiscovery method: `directory.members.insert` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `InsertMember (client.go:387)`.\n\nDiscovery method: `directory.members.insert` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1254,7 +1356,7 @@
         ],
         "x-discovery-id": "directory.members.insert",
         "x-client-callers": [
-          "InsertMember (client.go:384)"
+          "InsertMember (client.go:387)"
         ],
         "requestBody": {
           "required": true,
@@ -1290,7 +1392,7 @@
       "get": {
         "operationId": "directory.members.get",
         "summary": "Retrieves a group member's properties.",
-        "description": "Called by `GetMember (client.go:395)`.\n\nDiscovery method: `directory.members.get` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `GetMember (client.go:398)`.\n\nDiscovery method: `directory.members.get` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1351,7 +1453,7 @@
         ],
         "x-discovery-id": "directory.members.get",
         "x-client-callers": [
-          "GetMember (client.go:395)"
+          "GetMember (client.go:398)"
         ],
         "responses": {
           "200": {
@@ -1375,7 +1477,7 @@
       "delete": {
         "operationId": "directory.members.delete",
         "summary": "Removes a member from a group.",
-        "description": "Called by `DeleteMember (client.go:406)`.\n\nDiscovery method: `directory.members.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `DeleteMember (client.go:409)`.\n\nDiscovery method: `directory.members.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1436,7 +1538,7 @@
         ],
         "x-discovery-id": "directory.members.delete",
         "x-client-callers": [
-          "DeleteMember (client.go:406)"
+          "DeleteMember (client.go:409)"
         ],
         "responses": {
           "204": {
@@ -1458,7 +1560,7 @@
       "get": {
         "operationId": "directory.users.list",
         "summary": "Retrieves a paginated list of either deleted users or all users in a domain.",
-        "description": "Called by `ListUsers (client.go:98)`, `ListUserIDsPage (client.go:565)`.\n\nDiscovery method: `directory.users.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `ListUsers (client.go:101)`, `ListUserIDsPage (client.go:607)`, `GetCustomerID (client.go:514)`.\n\nDiscovery method: `directory.users.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1475,7 +1577,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The unique ID for the customer's Google Workspace account. In case of a multi-domain account, to fetch all users for a customer, use this field instead of `domain`. You can also use the `my_customer` alias to represent your account's `customerId`. The `customerId` is also returned as part of the [Users](https://developers.google.com/workspace/admin/directory/v1/reference/users) resource. You must provide either the `customer` or the `domain` parameter.\n\nConnector: Set to the customer ID when no domain is configured."
+            "description": "The unique ID for the customer's Google Workspace account. In case of a multi-domain account, to fetch all users for a customer, use this field instead of `domain`. You can also use the `my_customer` alias to represent your account's `customerId`. The `customerId` is also returned as part of the [Users](https://developers.google.com/workspace/admin/directory/v1/reference/users) resource. You must provide either the `customer` or the `domain` parameter.\n\nConnector: Set to the customer ID when no domain is configured. GetCustomerID: always the configured customer ID (may be `my_customer`)."
           },
           {
             "name": "domain",
@@ -1497,7 +1599,7 @@
               "minimum": 1,
               "maximum": 500
             },
-            "description": "Maximum number of results to return.\n\nConnector: ListUsers: 200. ListUserIDsPage: 500."
+            "description": "Maximum number of results to return.\n\nConnector: ListUsers: 200. ListUserIDsPage: 500. GetCustomerID: 1."
           },
           {
             "name": "orderBy",
@@ -1554,7 +1656,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Partial-response field mask (Google standard parameter). Connector: ListUsers: nextPageToken,users(id,primaryEmail,name,thumbnailPhotoUrl,archived,suspended,suspensionReason,deletionTime,isEnrolledIn2Sv,creationTime,lastLoginTime,orgUnitPath,includeInGlobalAddressList,customerId,relations,organizations,customSchemas,posixAccounts,externalIds,addresses). ListUserIDsPage: nextPageToken,users(id,primaryEmail). The response only carries these fields."
+            "description": "Partial-response field mask (Google standard parameter). Connector: ListUsers: nextPageToken,users(id,primaryEmail,name,thumbnailPhotoUrl,archived,suspended,suspensionReason,deletionTime,isEnrolledIn2Sv,creationTime,lastLoginTime,orgUnitPath,includeInGlobalAddressList,customerId,relations,organizations,customSchemas,posixAccounts,externalIds,addresses). ListUserIDsPage: nextPageToken,users(id,primaryEmail). GetCustomerID: users(customerId), to read the immutable customer ID behind an alias. The response only carries these fields."
           },
           {
             "name": "alt",
@@ -1589,8 +1691,9 @@
         ],
         "x-discovery-id": "directory.users.list",
         "x-client-callers": [
-          "ListUsers (client.go:98)",
-          "ListUserIDsPage (client.go:565)"
+          "ListUsers (client.go:101)",
+          "ListUserIDsPage (client.go:607)",
+          "GetCustomerID (client.go:514)"
         ],
         "responses": {
           "200": {
@@ -1614,7 +1717,7 @@
       "post": {
         "operationId": "directory.users.insert",
         "summary": "Creates a user. Mutate calls immediately following user creation might sometimes fail as the user isn't fully created due to propagation delay in our backends. Check the error details for the \"User creation is not complete\" message to see if this is the case. Retrying the calls after some time can help in this case. If `resolve_conflict_account` is set to `true`, the option selected for [Find and add unmanaged users](https://knowledge.workspace.google.com/admin/users/find-and-add-unmanaged-users) will apply to resolve conflicting accounts: - A `200` response code indicates the user was created (or replaced an existing unmanaged personal account). - A `202` response code means that a conflicting unmanaged personal account exists and was invited to join the organization. - A `409` response code means that a conflicting account exists so the user wasn't created (e.g. based on the option selected to preserve the account, or if the email conflicts with an unmanaged work account or existing managed user). For details on resolving duplicate account errors, see [Resolve duplicate account errors](https://knowledge.workspace.google.com/p/duplicate-account-errors) and [Transfer unmanaged work accounts](https://knowledge.workspace.google.com/p/unmanaged-work-accounts).",
-        "description": "Called by `InsertUser (client.go:159)`.\n\nDiscovery method: `directory.users.insert` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `InsertUser (client.go:162)`.\n\nDiscovery method: `directory.users.insert` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1657,7 +1760,7 @@
         ],
         "x-discovery-id": "directory.users.insert",
         "x-client-callers": [
-          "InsertUser (client.go:159)"
+          "InsertUser (client.go:162)"
         ],
         "requestBody": {
           "required": true,
@@ -1693,7 +1796,7 @@
       "get": {
         "operationId": "directory.users.get",
         "summary": "Retrieves a user.",
-        "description": "Called by `GetUser (client.go:122, user.readonly scope)`, `GetUserForProvisioning (client.go:137)`, `GetUserFullForProvisioning (client.go:148)`.\n\nDiscovery method: `directory.users.get` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `GetUser (client.go:125, user.readonly scope)`, `GetUserForProvisioning (client.go:140)`, `GetUserFullForProvisioning (client.go:151)`.\n\nDiscovery method: `directory.users.get` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1770,9 +1873,9 @@
         ],
         "x-discovery-id": "directory.users.get",
         "x-client-callers": [
-          "GetUser (client.go:122, user.readonly scope)",
-          "GetUserForProvisioning (client.go:137)",
-          "GetUserFullForProvisioning (client.go:148)"
+          "GetUser (client.go:125, user.readonly scope)",
+          "GetUserForProvisioning (client.go:140)",
+          "GetUserFullForProvisioning (client.go:151)"
         ],
         "responses": {
           "200": {
@@ -1796,7 +1899,7 @@
       "put": {
         "operationId": "directory.users.update",
         "summary": "Updates a user. This method supports patch semantics, meaning that you only need to include the fields you wish to update. Fields that are not present in the request will be preserved, and fields set to `null` will be cleared. For repeating fields that contain arrays, individual items in the array can't be patched piecemeal; they must be supplied in the request body with the desired values for all items. See the [user accounts guide](https://developers.google.com/workspace/admin/directory/v1/guides/manage-users#update_user) for more information.",
-        "description": "Called by `UpdateUser (client.go:185)`.\n\nDiscovery method: `directory.users.update` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `UpdateUser (client.go:188)`.\n\nDiscovery method: `directory.users.update` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1848,7 +1951,7 @@
         ],
         "x-discovery-id": "directory.users.update",
         "x-client-callers": [
-          "UpdateUser (client.go:185)"
+          "UpdateUser (client.go:188)"
         ],
         "requestBody": {
           "required": true,
@@ -1882,7 +1985,7 @@
       "patch": {
         "operationId": "directory.users.patch",
         "summary": "Updates a user using patch semantics. The update method should be used instead, because it also supports patch semantics and has better performance. If you're mapping an external identity to a Google identity, use the [`update`](https://developers.google.com/workspace/admin/directory/v1/reference/users/update) method instead of the `patch` method. This method is unable to clear fields that contain repeated objects (`addresses`, `phones`, etc). Use the update method instead.",
-        "description": "Called by `PatchUser (client.go:210)`.\n\nDiscovery method: `directory.users.patch` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `PatchUser (client.go:213)`.\n\nDiscovery method: `directory.users.patch` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -1934,7 +2037,7 @@
         ],
         "x-discovery-id": "directory.users.patch",
         "x-client-callers": [
-          "PatchUser (client.go:210)"
+          "PatchUser (client.go:213)"
         ],
         "requestBody": {
           "required": true,
@@ -1968,7 +2071,7 @@
       "delete": {
         "operationId": "directory.users.delete",
         "summary": "Deletes a user.",
-        "description": "Called by `DeleteUser (client.go:238)`.\n\nDiscovery method: `directory.users.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `DeleteUser (client.go:241)`.\n\nDiscovery method: `directory.users.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -2020,7 +2123,7 @@
         ],
         "x-discovery-id": "directory.users.delete",
         "x-client-callers": [
-          "DeleteUser (client.go:238)"
+          "DeleteUser (client.go:241)"
         ],
         "responses": {
           "204": {
@@ -2042,7 +2145,7 @@
       "get": {
         "operationId": "directory.asps.list",
         "summary": "Lists the ASPs issued by a user.",
-        "description": "Called by `ListAsps (client.go:286)`.\n\nDiscovery method: `directory.asps.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `ListAsps (client.go:289)`.\n\nDiscovery method: `directory.asps.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -2094,7 +2197,7 @@
         ],
         "x-discovery-id": "directory.asps.list",
         "x-client-callers": [
-          "ListAsps (client.go:286)"
+          "ListAsps (client.go:289)"
         ],
         "responses": {
           "200": {
@@ -2120,7 +2223,7 @@
       "delete": {
         "operationId": "directory.asps.delete",
         "summary": "Deletes an ASP issued by a user.",
-        "description": "Called by `DeleteAsp (client.go:297)`.\n\nDiscovery method: `directory.asps.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `DeleteAsp (client.go:300)`.\n\nDiscovery method: `directory.asps.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -2182,7 +2285,7 @@
         ],
         "x-discovery-id": "directory.asps.delete",
         "x-client-callers": [
-          "DeleteAsp (client.go:297)"
+          "DeleteAsp (client.go:300)"
         ],
         "responses": {
           "204": {
@@ -2204,7 +2307,7 @@
       "post": {
         "operationId": "directory.users.makeAdmin",
         "summary": "Makes a user a super administrator.",
-        "description": "Called by `MakeAdmin (client.go:224)`.\n\nDiscovery method: `directory.users.makeAdmin` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `MakeAdmin (client.go:227)`.\n\nDiscovery method: `directory.users.makeAdmin` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -2256,7 +2359,7 @@
         ],
         "x-discovery-id": "directory.users.makeAdmin",
         "x-client-callers": [
-          "MakeAdmin (client.go:224)"
+          "MakeAdmin (client.go:227)"
         ],
         "requestBody": {
           "required": true,
@@ -2288,7 +2391,7 @@
       "post": {
         "operationId": "directory.users.signOut",
         "summary": "Signs a user out of all web and device sessions and reset their sign-in cookies. User will have to sign in by authenticating again.",
-        "description": "Called by `SignOutUser (client.go:253)`.\n\nDiscovery method: `directory.users.signOut` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `SignOutUser (client.go:256)`.\n\nDiscovery method: `directory.users.signOut` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -2340,7 +2443,7 @@
         ],
         "x-discovery-id": "directory.users.signOut",
         "x-client-callers": [
-          "SignOutUser (client.go:253)"
+          "SignOutUser (client.go:256)"
         ],
         "responses": {
           "204": {
@@ -2362,7 +2465,7 @@
       "get": {
         "operationId": "directory.tokens.list",
         "summary": "Returns the set of tokens specified user has issued to 3rd party applications.",
-        "description": "Called by `ListTokens (client.go:264)`.\n\nDiscovery method: `directory.tokens.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `ListTokens (client.go:267)`.\n\nDiscovery method: `directory.tokens.list` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -2414,7 +2517,7 @@
         ],
         "x-discovery-id": "directory.tokens.list",
         "x-client-callers": [
-          "ListTokens (client.go:264)"
+          "ListTokens (client.go:267)"
         ],
         "responses": {
           "200": {
@@ -2440,7 +2543,7 @@
       "delete": {
         "operationId": "directory.tokens.delete",
         "summary": "Deletes all access tokens issued by a user for an application.",
-        "description": "Called by `DeleteToken (client.go:275)`.\n\nDiscovery method: `directory.tokens.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
+        "description": "Called by `DeleteToken (client.go:278)`.\n\nDiscovery method: `directory.tokens.delete` (vendor/google.golang.org/api/admin/directory/v1/admin-api.json, revision 20261104).",
         "tags": [
           "directory"
         ],
@@ -2501,7 +2604,7 @@
         ],
         "x-discovery-id": "directory.tokens.delete",
         "x-client-callers": [
-          "DeleteToken (client.go:275)"
+          "DeleteToken (client.go:278)"
         ],
         "responses": {
           "204": {
@@ -2523,7 +2626,7 @@
       "get": {
         "operationId": "reports.activities.list",
         "summary": "Retrieves a list of activities for a specific customer's account and application such as the Admin console application or the Google Drive application. For more information, see the guides for administrator and Google Drive activity reports. For more information about the activity report's parameters, see the activity parameters reference guides. ",
-        "description": "Called by `ListActivities (client.go:591)`.\n\nDiscovery method: `reports.activities.list` (vendor/google.golang.org/api/admin/reports/v1/admin-api.json, revision 20260929).",
+        "description": "Called by `ListActivities (client.go:633)`.\n\nDiscovery method: `reports.activities.list` (vendor/google.golang.org/api/admin/reports/v1/admin-api.json, revision 20260929).",
         "tags": [
           "reports"
         ],
@@ -2724,7 +2827,7 @@
         ],
         "x-discovery-id": "reports.activities.list",
         "x-client-callers": [
-          "ListActivities (client.go:591)"
+          "ListActivities (client.go:633)"
         ],
         "responses": {
           "200": {
@@ -2750,7 +2853,7 @@
       "get": {
         "operationId": "groupssettings.groups.get",
         "summary": "Gets one resource by id.",
-        "description": "Called by `GetGroupSettings (client.go:421)`.\n\nDiscovery method: `groupsSettings.groups.get` (vendor/google.golang.org/api/groupssettings/v1/groupssettings-api.json, revision 20220614).",
+        "description": "Called by `GetGroupSettings (client.go:424)`.\n\nDiscovery method: `groupsSettings.groups.get` (vendor/google.golang.org/api/groupssettings/v1/groupssettings-api.json, revision 20220614).",
         "tags": [
           "groupssettings"
         ],
@@ -2802,7 +2905,7 @@
         ],
         "x-discovery-id": "groupsSettings.groups.get",
         "x-client-callers": [
-          "GetGroupSettings (client.go:421)"
+          "GetGroupSettings (client.go:424)"
         ],
         "responses": {
           "200": {
@@ -2826,7 +2929,7 @@
       "patch": {
         "operationId": "groupssettings.groups.patch",
         "summary": "Updates an existing resource. This method supports patch semantics.",
-        "description": "Called by `PatchGroupSettings (client.go:432)`.\n\nDiscovery method: `groupsSettings.groups.patch` (vendor/google.golang.org/api/groupssettings/v1/groupssettings-api.json, revision 20220614).",
+        "description": "Called by `PatchGroupSettings (client.go:435)`.\n\nDiscovery method: `groupsSettings.groups.patch` (vendor/google.golang.org/api/groupssettings/v1/groupssettings-api.json, revision 20220614).",
         "tags": [
           "groupssettings"
         ],
@@ -2878,7 +2981,7 @@
         ],
         "x-discovery-id": "groupsSettings.groups.patch",
         "x-client-callers": [
-          "PatchGroupSettings (client.go:432)"
+          "PatchGroupSettings (client.go:435)"
         ],
         "requestBody": {
           "required": true,
@@ -2914,7 +3017,7 @@
       "get": {
         "operationId": "cloudidentity.inboundSamlSsoProfiles.list",
         "summary": "Lists InboundSamlSsoProfiles for a customer.",
-        "description": "Called by `ListInboundSamlProfiles (client.go:621)`.\n\nDiscovery method: `cloudidentity.inboundSamlSsoProfiles.list` (vendor/google.golang.org/api/cloudidentity/v1/cloudidentity-api.json, revision 20261019).",
+        "description": "Called by `ListInboundSamlProfiles (client.go:663)`.\n\nDiscovery method: `cloudidentity.inboundSamlSsoProfiles.list` (vendor/google.golang.org/api/cloudidentity/v1/cloudidentity-api.json, revision 20261019).",
         "tags": [
           "cloudidentity"
         ],
@@ -2985,7 +3088,7 @@
         ],
         "x-discovery-id": "cloudidentity.inboundSamlSsoProfiles.list",
         "x-client-callers": [
-          "ListInboundSamlProfiles (client.go:621)"
+          "ListInboundSamlProfiles (client.go:663)"
         ],
         "responses": {
           "200": {
@@ -3025,6 +3128,7 @@
               "https://www.googleapis.com/auth/admin.directory.group.member": "https://www.googleapis.com/auth/admin.directory.group.member",
               "https://www.googleapis.com/auth/admin.directory.group.member.readonly": "https://www.googleapis.com/auth/admin.directory.group.member.readonly",
               "https://www.googleapis.com/auth/admin.directory.group.readonly": "https://www.googleapis.com/auth/admin.directory.group.readonly",
+              "https://www.googleapis.com/auth/admin.directory.orgunit.readonly": "https://www.googleapis.com/auth/admin.directory.orgunit.readonly",
               "https://www.googleapis.com/auth/admin.directory.rolemanagement": "https://www.googleapis.com/auth/admin.directory.rolemanagement",
               "https://www.googleapis.com/auth/admin.directory.rolemanagement.readonly": "https://www.googleapis.com/auth/admin.directory.rolemanagement.readonly",
               "https://www.googleapis.com/auth/admin.directory.user": "https://www.googleapis.com/auth/admin.directory.user",
@@ -3582,6 +3686,71 @@
           "nextPageToken": {
             "type": "string",
             "description": "Token used to access next page of this result."
+          }
+        }
+      },
+      "DirectoryOrgUnit": {
+        "type": "object",
+        "description": "Managing your account's organizational units allows you to configure your users' access to services and custom settings. For more information about common organizational unit tasks, see the [Developer's Guide](https://developers.google.com/workspace/admin/directory/v1/guides/manage-org-units.html). The customer's organizational unit hierarchy is limited to 35 levels of depth.",
+        "properties": {
+          "blockInheritance": {
+            "type": "boolean",
+            "description": "This field is deprecated and setting its value has no effect.",
+            "deprecated": true
+          },
+          "description": {
+            "type": "string",
+            "description": "Description of the organizational unit."
+          },
+          "etag": {
+            "type": "string",
+            "description": "ETag of the resource."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The type of the API resource. For Orgunits resources, the value is `admin#directory#orgUnit`.",
+            "default": "admin#directory#orgUnit"
+          },
+          "name": {
+            "type": "string",
+            "description": "The organizational unit's path name. For example, an organizational unit's name within the /corp/support/sales_support parent path is sales_support. Required."
+          },
+          "orgUnitId": {
+            "type": "string",
+            "description": "The unique ID of the organizational unit."
+          },
+          "orgUnitPath": {
+            "type": "string",
+            "description": "The full path to the organizational unit. The `orgUnitPath` is a derived property. When listed, it is derived from `parentOrgunitPath` and organizational unit's `name`. For example, for an organizational unit named 'apps' under parent organization '/engineering', the orgUnitPath is '/engineering/apps'. In order to edit an `orgUnitPath`, either update the name of the organization or the `parentOrgunitPath`. A user's organizational unit determines which Google Workspace services the user has access to. If the user is moved to a new organization, the user's access changes. For more information about organization structures, see the [administration help center](https://support.google.com/a/answer/4352075). For more information about moving a user to a different organization, see [Update a user](https://developers.google.com/workspace/admin/directory/v1/guides/manage-users.html#update_user)."
+          },
+          "parentOrgUnitId": {
+            "type": "string",
+            "description": "The unique ID of the parent organizational unit. Required, unless `parentOrgUnitPath` is set."
+          },
+          "parentOrgUnitPath": {
+            "type": "string",
+            "description": "The organizational unit's parent path. For example, /corp/sales is the parent path for /corp/sales/sales_support organizational unit. Required, unless `parentOrgUnitId` is set."
+          }
+        }
+      },
+      "DirectoryOrgUnits": {
+        "type": "object",
+        "properties": {
+          "etag": {
+            "type": "string",
+            "description": "ETag of the resource."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The type of the API resource. For Org Unit resources, the type is `admin#directory#orgUnits`.",
+            "default": "admin#directory#orgUnits"
+          },
+          "organizationUnits": {
+            "type": "array",
+            "description": "A list of organizational unit objects.",
+            "items": {
+              "$ref": "#/components/schemas/DirectoryOrgUnit"
+            }
           }
         }
       },
